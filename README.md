@@ -17,6 +17,12 @@ email address and an [Atlassian API token](https://id.atlassian.com/manage-profi
   copy, and optionally tag every created issue with a label so you can find
   (or bulk-delete) them later.
 
+- **Update** existing issues from the same files, matched on the `key`
+  column: export, edit in Excel, re-import. jirio first fetches each issue and
+  shows what would change (*will change: summary, labels*, *no change*,
+  *skip: not found*), then asks before sending anything. Only changed fields
+  are sent.
+
 The token is stored only if you tick *Remember token*, and then in the OS
 credential store (Windows Credential Manager, macOS Keychain, Secret Service
 on Linux), never in a settings file.
@@ -43,6 +49,15 @@ python -m venv .venv
 | Labels | optional | spaces become `_` (Jira labels can't contain spaces) |
 | Due date | optional | |
 | Status, assignee, reporter, created/updated, comments, attachments, links, custom fields | no | not settable on create, or tied to the source site's accounts |
+
+**Updating** covers summary, description, priority, labels, components and due
+date (tick the ones to apply). A **blank cell means "no change"**, so a sheet
+with gaps can't wipe data. To clear a field, do it in Jira. Labels in the file
+replace the issue's labels; *Add label* adds to them. Description is compared
+as plain text, so re-importing an unchanged CSV doesn't strip formatting.
+Issue type and status can't be changed by an edit (they need a move or a
+workflow transition). A key that doesn't exist, or that you can't see, is
+skipped rather than created.
 
 If a field isn't on the target project's create screen Jira rejects that issue;
 the *Result* column shows why. Untick that field and import the failed rows again.
@@ -91,4 +106,5 @@ first launch (macOS: right-click → Open).
 
 Jira endpoints used: `GET /rest/api/3/myself`, `GET /rest/api/3/field`,
 `POST /rest/api/3/search/jql` (token-paged search),
-`POST /rest/api/3/search/approximate-count`, `POST /rest/api/3/issue/bulk`.
+`POST /rest/api/3/search/approximate-count`, `POST /rest/api/3/issue/bulk`,
+`POST /rest/api/3/issue/bulkfetch`, `PUT /rest/api/3/issue/{key}`.

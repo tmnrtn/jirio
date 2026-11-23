@@ -41,6 +41,7 @@ from .fieldpicker import FieldPickerDialog
 from .fieldspec import plan_fields
 from .importer import IMPORTABLE_FIELDS, ImportResult, ImportRow, import_rows, load_rows
 from .presets import DEFAULT_PRESETS, ExportPreset, dump_presets, load_presets
+from .updater import UPDATABLE_FIELDS, UpdatePlan, apply_updates, fetch_current, plan_updates
 
 TOKEN_URL = "https://id.atlassian.com/manage-profile/security/api-tokens"
 
@@ -359,25 +360,45 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.table)
 
         form = QFormLayout()
+        self.mode_create = QRadioButton("Create new issues")
+        self.mode_update = QRadioButton("Update existing issues, matched on key")
+        self.mode_create.setChecked(True)
+        mode_row = QHBoxLayout()
+        mode_row.addWidget(self.mode_create)
+        mode_row.addWidget(self.mode_update)
+        mode_row.addStretch()
+        self.mode_update.toggled.connect(self._on_mode_changed)
         self.project = QLineEdit(placeholderText="Target project key, e.g. ABC")
         carry_row = QHBoxLayout()
         self.carry: dict[str, QCheckBox] = {}
-        for name in IMPORTABLE_FIELDS:
+        for name in dict.fromkeys(["summary", *IMPORTABLE_FIELDS, *UPDATABLE_FIELDS]):
             box = QCheckBox(name)
             box.setChecked(True)
             self.carry[name] = box
             carry_row.addWidget(box)
         carry_row.addStretch()
         self.extra_label = QLineEdit(placeholderText="optional, e.g. imported-2026-11")
-        self.extra_label.setToolTip("Added to every created issue, so you can find them later")
-        self.import_btn = QPushButton("Create issues")
+        self.extra_label.setToolTip("Added to every issue, so you can find them later")
+        self.import_btn = QPushButton()
         self.import_btn.clicked.connect(self.run_import)
+        form.addRow("Mode", mode_row)
         form.addRow("Project", self.project)
         form.addRow("Copy fields", carry_row)
         form.addRow("Add label", self.extra_label)
         form.addRow(self.import_btn)
         layout.addLayout(form)
+        self._on_mode_changed()
         return tab
+
+    def _on_mode_changed(self) -> None:
+        update = self.mode_update.isChecked()
+        self.project.setEnabled(not update)
+        # create always sets summary; an edit can't change the issue type
+        self.carry["summary"].setEnabled(update)
+        self.carry["summary"].setChecked(True)
+        self.carry["issuetype"].setEnabled(not update)
+        self.import_btn.setText("Preview updates…" if update else "Create issues")
+        self.carry["summary"].setToolTip("" if update else "Always set when creating")
 
     def choose_import_file(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -410,6 +431,9 @@ class MainWindow(QMainWindow):
         if not self.rows:
             QMessageBox.warning(self, "jirio", "Open an export file first.")
             return
+        if self.mode_update.isChecked():
+            self.run_update()
+            return
         if not project:
             QMessageBox.warning(self, "jirio", "Enter the target project key.")
             return
@@ -421,9 +445,7 @@ class MainWindow(QMainWindow):
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
-        carry = [name for name, box in self.carry.items() if box.isChecked()]
-        extra = [self.extra_label.text().strip()] if self.extra_label.text().strip() else []
-        rows = self.rows
+        carry, extra, rows = self._carried(IMPORTABLE_FIELDS), self._extra_labels(), self.rows
         self._log(f"Importing {len(rows)} issues into {project}")
         self._run(
             lambda progress: import_rows(client, rows, project, carry, extra, progress),
@@ -441,18 +463,85 @@ class MainWindow(QMainWindow):
                 self._log(f"{result.row.source_key or f'row {i + 1}'}: {result.error}")
         self._log(f"Created {ok} of {len(results)} issues")
 
+    def _carried(self, names: list[str]) -> list[str]:
+        return [n for n in names if self.carry[n].isChecked()]
+
+    def _extra_labels(self) -> list[str]:
+        return [self.extra_label.text().strip()] if self.extra_label.text().strip() else []
+
+    def run_update(self) -> None:
+        """Fetch the current values, show what would change, then ask before
+        applying anything."""
+        client = self._client()
+        if not client:
+            return
+        rows, carry, extra = self.rows, self._carried(UPDATABLE_FIELDS), self._extra_labels()
+        keys = list(dict.fromkeys(r.source_key.strip().upper() for r in rows if r.source_key))
+
+        def preview(progress):
+            return plan_updates(rows, fetch_current(client, keys, progress), carry, extra)
+
+        def confirm(plans: list[UpdatePlan]) -> None:
+            self._show_update_plans(plans)
+            todo = [p for p in plans if p.fields and not p.error]
+            skipped = sum(1 for p in plans if p.error)
+            unchanged = len(plans) - len(todo) - skipped
+            self._log(f"Preview: {len(todo)} to update, {unchanged} unchanged, {skipped} skipped")
+            if not todo:
+                return
+            answer = QMessageBox.question(
+                self,
+                "jirio",
+                f"Update {len(todo)} issues on {client.base}?\n\n"
+                f"{unchanged} unchanged and {skipped} skipped rows are left alone. "
+                "The Result column shows each row's changes.",
+            )
+            if answer == QMessageBox.StandardButton.Yes:
+                self._log(f"Updating {len(todo)} issues")
+                self._run(
+                    lambda progress: apply_updates(client, plans, progress),
+                    self._show_update_results,
+                )
+
+        self._log(f"Fetching {len(keys)} issues to compare")
+        self._run(preview, confirm)
+
+    def _show_update_plans(self, plans: list[UpdatePlan]) -> None:
+        for i, plan in enumerate(plans):
+            if plan.error:
+                text = f"skip: {plan.error}"
+            elif plan.fields:
+                text = "will change: " + ", ".join(plan.changed)
+            else:
+                text = "no change"
+            self.table.setItem(i, 5, QTableWidgetItem(text))
+
+    def _show_update_results(self, plans: list[UpdatePlan]) -> None:
+        updated = 0
+        for i, plan in enumerate(plans):
+            if plan.done:
+                updated += 1
+                self.table.setItem(i, 5, QTableWidgetItem("updated: " + ", ".join(plan.changed)))
+            elif plan.fields and plan.error:
+                self.table.setItem(i, 5, QTableWidgetItem(f"failed: {plan.error}"))
+                self._log(f"{plan.key}: {plan.error}")
+        self._log(f"Updated {updated} issues")
+
     # --- plumbing ---------------------------------------------------------
 
     def _run(self, job, on_success) -> None:
         if self.worker and self.worker.isRunning():
-            return
+            # Started from the previous job's success callback (preview ->
+            # apply): that thread has emitted its result and is just exiting.
+            self.worker.wait()
         self._set_busy(True)
-        self.worker = Worker(job, self)
-        self.worker.progress.connect(self._on_progress)
-        self.worker.succeeded.connect(on_success)
-        self.worker.failed.connect(lambda msg: self._log(f"Error: {msg}"))
-        self.worker.finished.connect(lambda: self._set_busy(False))
-        self.worker.start()
+        worker = self.worker = Worker(job, self)
+        worker.progress.connect(self._on_progress)
+        worker.succeeded.connect(on_success)
+        worker.failed.connect(lambda msg: self._log(f"Error: {msg}"))
+        # only the latest job's end clears the busy state
+        worker.finished.connect(lambda: self._set_busy(False) if self.worker is worker else None)
+        worker.start()
 
     def _on_progress(self, done: int, total: int) -> None:
         if total <= 0:

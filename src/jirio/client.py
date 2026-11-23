@@ -9,6 +9,7 @@ from typing import Any
 import requests
 
 BULK_CREATE_LIMIT = 50  # Jira's cap on issues per /issue/bulk request
+BULK_FETCH_LIMIT = 100  # and per /issue/bulkfetch request
 SEARCH_PAGE_SIZE = 100
 
 
@@ -125,3 +126,16 @@ class JiraClient:
         _raise_for(resp)
         result = resp.json()
         return result.get("issues", []), result.get("errors", [])
+
+    def bulk_fetch(self, keys: list[str], fields: list[str]) -> tuple[list[dict], list[str]]:
+        """Up to 100 issues by key. Returns (issues, errors): a key that doesn't
+        exist or isn't visible lands in errors rather than failing the batch."""
+        if len(keys) > BULK_FETCH_LIMIT:
+            raise ValueError(f"at most {BULK_FETCH_LIMIT} issues per bulk fetch")
+        result = self._request(
+            "POST", "issue/bulkfetch", json={"issueIdsOrKeys": keys, "fields": fields}
+        )
+        return result.get("issues", []), list(result.get("issueErrors") or [])
+
+    def edit_issue(self, key: str, fields: dict) -> None:
+        self._request("PUT", f"issue/{key}", json={"fields": fields})

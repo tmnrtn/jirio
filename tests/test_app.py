@@ -13,6 +13,13 @@ def test_main_window_builds(qapp, tmp_path):
         # a first run seeds the built-in Release format, and it persists
         assert window.presets["Release"].format == "csv"
         assert "Release" in window.settings.value("presets")
+
+        window.mode_update.setChecked(True)
+        assert window.import_btn.text() == "Preview updates…"
+        assert not window.project.isEnabled() and not window.carry["issuetype"].isEnabled()
+        window.mode_create.setChecked(True)
+        assert window.import_btn.text() == "Create issues"
+        assert not window.carry["summary"].isEnabled()
     finally:
         window.close()
         window.deleteLater()
