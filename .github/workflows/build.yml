@@ -13,20 +13,68 @@ jobs:
       matrix:
         os: [windows-latest, macos-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - run: pip install -e ".[build]"
-      - run: pyinstaller --noconfirm --windowed --onefile --name jirio src/jirio/__main__.py
-      - name: Zip the macOS app bundle
+      - name: Version
+        run: echo "VERSION=$(python -c 'import jirio; print(jirio.__version__)')" >> "$GITHUB_ENV"
+
+      # One-folder build: what the installers ship (starts faster than one-file,
+      # which unpacks itself on every launch)
+      - run: pyinstaller --noconfirm --windowed --onedir --name jirio src/jirio/__main__.py
+      # One-file build: the portable download (Windows) and the Linux binary
+      - if: runner.os != 'macOS'
+        run: pyinstaller --noconfirm --windowed --onefile --name jirio --distpath onefile --workpath build-onefile src/jirio/__main__.py
+
+      - name: Windows installer
+        if: runner.os == 'Windows'
+        run: |
+          choco install innosetup --no-progress -y
+          "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" //Q "//DAppVersion=$VERSION" installer/jirio.iss
+          mkdir -p out
+          mv "dist/jirio-setup-$VERSION.exe" out/
+          mv onefile/jirio.exe "out/jirio-portable-$VERSION.exe"
+      - name: Check the installer installs, runs and uninstalls
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Start-Process "out\jirio-setup-$env:VERSION.exe" -ArgumentList '/VERYSILENT','/CURRENTUSER','/SUPPRESSMSGBOXES','/NORESTART' -Wait
+          $app = "$env:LOCALAPPDATA\Programs\jirio"
+          if (-not (Test-Path "$app\jirio.exe")) { throw "jirio.exe not installed" }
+          $env:QT_QPA_PLATFORM = 'offscreen'
+          $p = Start-Process "$app\jirio.exe" -PassThru
+          Start-Sleep -Seconds 8
+          if ($p.HasExited) { throw "jirio exited on start ($($p.ExitCode))" }
+          Stop-Process -Id $p.Id
+          Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES' -Wait
+          Start-Sleep -Seconds 3
+          if (Test-Path "$app\jirio.exe") { throw "uninstall left jirio.exe behind" }
+
+      - name: macOS disk image
         if: runner.os == 'macOS'
-        run: cd dist && ditto -c -k --keepParent jirio.app jirio-macos.zip && rm -rf jirio.app jirio
+        run: |
+          mkdir -p dmg out
+          cp -R dist/jirio.app dmg/
+          ln -s /Applications dmg/Applications
+          hdiutil create -volname "jirio $VERSION" -srcfolder dmg -ov -format UDZO "out/jirio-$VERSION.dmg"
+          hdiutil attach "out/jirio-$VERSION.dmg" -mountpoint /tmp/jirio-dmg
+          test -x /tmp/jirio-dmg/jirio.app/Contents/MacOS/jirio
+          hdiutil detach /tmp/jirio-dmg
+
+      - name: Linux binary
+        if: runner.os == 'Linux'
+        run: mkdir -p out && mv onefile/jirio "out/jirio-linux-$VERSION"
+
       - uses: actions/upload-artifact@v7
         with:
           name: jirio-${{ runner.os }}
-          path: dist/*
+          path: out/*
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -38,10 +86,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: artifacts
-      - run: |
-          mv artifacts/jirio-Windows/jirio.exe jirio-windows.exe
-          mv artifacts/jirio-Linux/jirio jirio-linux
-          mv artifacts/jirio-macOS/jirio-macos.zip jirio-macos.zip
-      - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes jirio-windows.exe jirio-linux jirio-macos.zip
+          merge-multiple: true
+      - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes artifacts/*
         env:
           GH_TOKEN: ${{ github.token }}
