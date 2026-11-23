@@ -139,3 +139,18 @@ class JiraClient:
 
     def edit_issue(self, key: str, fields: dict) -> None:
         self._request("PUT", f"issue/{key}", json={"fields": fields})
+
+    def editmeta(self, key: str) -> dict:
+        """The fields this issue's edit screen allows, with schema and allowed values."""
+        return self._request("GET", f"issue/{key}/editmeta").get("fields", {})
+
+    def transitions(self, key: str) -> list[dict]:
+        return self._request("GET", f"issue/{key}/transitions").get("transitions", [])
+
+    def transition(self, key: str, transition_id: str) -> None:
+        self._request(
+            "POST", f"issue/{key}/transitions", json={"transition": {"id": transition_id}}
+        )
+
+    def find_users(self, query: str) -> list[dict]:
+        return self._request("GET", "user/search", params={"query": query, "maxResults": 20})

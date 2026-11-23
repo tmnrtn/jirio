@@ -18,10 +18,10 @@ email address and an [Atlassian API token](https://id.atlassian.com/manage-profi
   (or bulk-delete) them later.
 
 - **Update** existing issues from the same files, matched on the `key`
-  column: export, edit in Excel, re-import. jirio first fetches each issue and
-  shows what would change (*will change: summary, labels*, *no change*,
-  *skip: not found*), then asks before sending anything. Only changed fields
-  are sent.
+  column: export, edit in Excel, re-import. Any column that names a field
+  (by id or display name) can update it, and a `status` column moves issues
+  through their workflow. jirio first reads each issue and shows what would
+  change, row by row, then asks before sending anything.
 
 The token is stored only if you tick *Remember token*, and then in the OS
 credential store (Windows Credential Manager, macOS Keychain, Secret Service
@@ -50,19 +50,48 @@ python -m venv .venv
 | Due date | optional | |
 | Status, assignee, reporter, created/updated, comments, attachments, links, custom fields | no | not settable on create, or tied to the source site's accounts |
 
-**Updating** covers summary, description, priority, labels, components and due
-date (tick the ones to apply). A **blank cell means "no change"**, so a sheet
-with gaps can't wipe data. To clear a field, do it in Jira. Labels in the file
-replace the issue's labels; *Add label* adds to them. Description is compared
-as plain text, so re-importing an unchanged CSV doesn't strip formatting.
-Issue type and status can't be changed by an edit (they need a move or a
-workflow transition). A key that doesn't exist, or that you can't see, is
-skipped rather than created.
-
 If a field isn't on the target project's create screen Jira rejects that issue;
 the *Result* column shows why. Untick that field and import the failed rows again.
 
-### Field lists
+## What gets updated
+
+Tick the file's columns to use under *Update columns*. For each row, jirio
+compares every ticked column with the issue's current value and sends only real
+changes. Before anything is sent, the *Result* column shows *will change:
+Story Points, Assignee; status → Done*, *no change*, or *skip: not found*,
+plus any values it can't apply and why.
+
+| Field type | Cell value |
+|---|---|
+| Text, number, date, date-time | as is (`2026-12-01`, `2026-12-01T09:30`, naive times are local) |
+| Rich text (description, environment, paragraph custom fields) | plain text, compared as text, so an unchanged CSV round trip keeps the formatting |
+| Select list, multi-select, priority, resolution | by name, any case; checked against the allowed values |
+| Labels, multi-value text | `a; b` |
+| Components, fix/affects versions | by name; must already exist |
+| User pickers (assignee, reporter, custom) | display name or email, which must match exactly one user; JSON exports carry the account id |
+| Parent | the parent's key |
+| Sprint | the sprint id (JSON exports carry it; names aren't looked up) |
+| Status | the target status name, applied through a workflow transition |
+
+Rules:
+
+- **A blank cell means "no change"**, so a sheet with gaps can't wipe data.
+  To clear a field, do it in Jira.
+- **Labels and multi-value cells replace** the field's values; *Add label*
+  adds to them.
+- **Only fields on the issue's edit screen** can change. jirio asks Jira once
+  per project and issue type.
+- **Status** changes only if a transition to that status exists from the
+  current one. Edits go first, then the transition. A transition with its own
+  required screen fields fails and is reported.
+- **Not written back:** columns that aren't fields, such as labelled paths
+  (`Epic=parent.summary`); read-only fields (created, updated); issue type
+  (needs a move); and field types jirio doesn't handle yet (cascading
+  selects, Teams). These appear in the log or the *Result* column.
+- Unknown and repeated keys are skipped, never created. One failed issue
+  doesn't stop the rest.
+
+## Export field lists
 
 The export *Fields* box (and saved formats) take comma-separated entries:
 
@@ -107,4 +136,6 @@ first launch (macOS: right-click → Open).
 Jira endpoints used: `GET /rest/api/3/myself`, `GET /rest/api/3/field`,
 `POST /rest/api/3/search/jql` (token-paged search),
 `POST /rest/api/3/search/approximate-count`, `POST /rest/api/3/issue/bulk`,
-`POST /rest/api/3/issue/bulkfetch`, `PUT /rest/api/3/issue/{key}`.
+`POST /rest/api/3/issue/bulkfetch`, `PUT /rest/api/3/issue/{key}`,
+`GET /rest/api/3/issue/{key}/editmeta`, `GET|POST /rest/api/3/issue/{key}/transitions`,
+`GET /rest/api/3/user/search`.

@@ -1,27 +1,52 @@
 """Update existing issues from a jirio JSON or CSV file, matched on key.
 
-Planning is separate from applying so the changes can be previewed first:
-plan_updates() compares each row with the issue's current values and keeps
-only the fields that differ. A blank value means "no change", so a sheet with
-gaps can't wipe data. Issue type and status can't be changed by an edit
-(they need a move or a workflow transition), so they're never touched.
+Any column that names a field on the site (by id or display name) can update
+it, provided the field is on the issue's edit screen. Each value is converted
+to the shape Jira expects for the field's type, and compared with the issue's
+current value so that only real changes are sent.
+
+Rules:
+- a blank value means "no change", so a sheet with gaps can't wipe data
+- labels in the file replace the issue's labels; extra labels are added
+- users are matched by display name or email; JSON exports carry account ids
+- status is changed by a workflow transition to the named status, and only if
+  one is available from the current status
+- columns that aren't fields (such as labelled paths like Epic=parent.summary)
+  can't be written back and are ignored
+
+prepare_updates() does all the reading and planning, so the changes can be
+previewed; apply_updates() sends them.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import date, datetime
+from typing import Any
 
 import requests
 
-from .adf import adf_to_text
+from .adf import adf_to_text, is_adf, text_to_adf
 from .client import BULK_FETCH_LIMIT, JiraClient, JiraError
 from .exporter import flatten
+from .fieldspec import resolve_root
 from .importer import ImportRow
 
-UPDATABLE_FIELDS = ["summary", "description", "priority", "labels", "components", "duedate"]
-
 Progress = Callable[[int, int], None]
+
+# Fetched with every issue: needed to plan, whatever the file's columns
+CONTEXT_FIELDS = ["project", "issuetype", "status", "labels"]
+
+
+class Skip(Exception):
+    """A value that can't be applied; the rest of the row still is."""
+
+
+@dataclass
+class Column:
+    header: str  # as in the file
+    field_id: str
 
 
 @dataclass
@@ -29,96 +54,351 @@ class UpdatePlan:
     row: ImportRow
     key: str
     fields: dict = field(default_factory=dict)  # only what changes
-    error: str = ""
+    changed: list[str] = field(default_factory=list)  # display names, for the preview
+    transition: tuple[str, str] | None = None  # (transition id, target status)
+    notes: list[str] = field(default_factory=list)  # values skipped, with why
+    error: str = ""  # the whole row is skipped
     done: bool = False
 
     @property
-    def changed(self) -> list[str]:
-        return list(self.fields)
+    def has_changes(self) -> bool:
+        return bool(self.fields or self.transition) and not self.error
+
+    def describe(self) -> str:
+        if self.error:
+            return f"skip: {self.error}"
+        parts = []
+        if self.changed:
+            parts.append(("changed: " if self.done else "will change: ") + ", ".join(self.changed))
+        if self.transition:
+            parts.append(f"status → {self.transition[1]}")
+        if self.notes:
+            parts.append("not applied: " + "; ".join(self.notes))
+        return "; ".join(parts) or "no change"
 
 
-def fetch_current(
-    client: JiraClient, keys: list[str], progress: Progress | None = None
-) -> dict[str, dict]:
-    """Current values of the updatable fields, by key. Missing keys are absent."""
+# --- values ------------------------------------------------------------------
+
+
+def _blank(value: Any) -> bool:
+    return (
+        value is None
+        or value == ""
+        or value == []
+        or (isinstance(value, str) and not value.strip())
+    )
+
+
+def _items(value: Any) -> list:
+    if isinstance(value, list):
+        return value
+    if isinstance(value, str):
+        return [part.strip() for part in value.split(";") if part.strip()]
+    return [value]
+
+
+def _parse_datetime(text: str) -> datetime:
+    text = text.strip().replace(" ", "T", 1)
+    if len(text) >= 5 and text[-5] in "+-" and text[-4:].isdigit():  # +0000 -> +00:00
+        text = f"{text[:-2]}:{text[-2:]}"
+    parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    return parsed if parsed.tzinfo else parsed.astimezone()  # naive = local time
+
+
+def field_kind(field_id: str, schema: dict) -> str:
+    kind, items = schema.get("type", ""), schema.get("items", "")
+    custom, system = schema.get("custom", ""), schema.get("system", "")
+    if field_id == "parent" or system == "parent":
+        return "parent"
+    if custom.endswith(":gh-sprint"):
+        return "sprint"
+    if kind == "string":
+        rich = system in ("description", "environment") or custom.endswith(":textarea")
+        return "richtext" if rich else "text"
+    if kind == "array":
+        return {
+            "option": "options",
+            "string": "strings",
+            "component": "named_list",
+            "version": "named_list",
+            "user": "users",
+        }.get(items, "")
+    if kind in ("priority", "resolution"):
+        return "named"
+    if kind in ("number", "date", "datetime", "option", "user"):
+        return kind
+    return ""
+
+
+def _canonical(name: str, allowed: list[dict] | None, attr: str, what: str) -> str:
+    """The allowed value matching name (any case), so typos are caught in the
+    preview rather than by Jira. Without a list of allowed values, trust it."""
+    if not allowed:
+        return name
+    for option in allowed:
+        if str(option.get(attr, "")).lower() == name.lower():
+            return str(option[attr])
+    raise Skip(f"no {what} '{name}'")
+
+
+class UserLookup:
+    """Display name or email -> account id, cached, unique matches only."""
+
+    def __init__(self, client: JiraClient):
+        self.client = client
+        self.cache: dict[str, str] = {}
+
+    def __call__(self, value: Any) -> str:
+        if isinstance(value, dict) and value.get("accountId"):
+            return value["accountId"]
+        name = flatten(value).strip()
+        if name.lower() not in self.cache:
+            users = self.client.find_users(name)
+            matches = {
+                u["accountId"]
+                for u in users
+                if name.lower()
+                in ((u.get("displayName") or "").lower(), (u.get("emailAddress") or "").lower())
+            }
+            if len(matches) != 1:
+                raise Skip(f"{'more than one' if matches else 'no'} user '{name}'")
+            self.cache[name.lower()] = matches.pop()
+        return self.cache[name.lower()]
+
+
+def convert(
+    kind: str, field_id: str, value: Any, current: Any, meta: dict, users: Callable[[Any], str]
+) -> Any:
+    """The payload for one field, or None when it already has this value."""
+    allowed = meta.get("allowedValues")
+
+    if kind == "text":
+        new = flatten(value).strip()
+        return None if new == (current or "").strip() else new
+    if kind == "richtext":
+        new = value if is_adf(value) else text_to_adf(flatten(value))
+        # compared as text: a CSV can't hold formatting, so equal text is no change
+        return None if adf_to_text(new) == adf_to_text(current) else new
+    if kind == "number":
+        try:
+            new = float(flatten(value))
+        except ValueError:
+            raise Skip(f"'{flatten(value)}' isn't a number") from None
+        return None if current is not None and float(current) == new else new
+    if kind == "date":
+        new = flatten(value).strip()[:10]
+        try:
+            date.fromisoformat(new)
+        except ValueError:
+            raise Skip(f"'{new}' isn't a date (YYYY-MM-DD)") from None
+        return None if (current or "")[:10] == new else new
+    if kind == "datetime":
+        try:
+            new = _parse_datetime(flatten(value))
+        except ValueError:
+            raise Skip(f"'{flatten(value)}' isn't a date and time") from None
+        if current and _parse_datetime(current) == new:
+            return None
+        return new.strftime("%Y-%m-%dT%H:%M:%S.000%z")
+    if kind == "option":
+        new = _canonical(flatten(value), allowed, "value", "option")
+        return None if flatten(current).lower() == new.lower() else {"value": new}
+    if kind == "named":
+        new = _canonical(flatten(value), allowed, "name", field_id)
+        return None if flatten(current).lower() == new.lower() else {"name": new}
+    if kind == "options":
+        new = [_canonical(flatten(v), allowed, "value", "option") for v in _items(value)]
+        same = {n.lower() for n in new} == {flatten(c).lower() for c in current or []}
+        return None if same else [{"value": n} for n in new]
+    if kind == "named_list":
+        what = "version" if "ersion" in field_id else "component"
+        new = [_canonical(flatten(v), allowed, "name", what) for v in _items(value)]
+        same = {n.lower() for n in new} == {flatten(c).lower() for c in current or []}
+        return None if same else [{"name": n} for n in new]
+    if kind == "strings":
+        new = [flatten(v) for v in _items(value)]
+        if field_id == "labels":
+            new = [label.replace(" ", "_") for label in new]  # labels can't hold spaces
+        return None if set(new) == set(current or []) else sorted(set(new))
+    if kind == "user":
+        new = users(value)
+        return None if (current or {}).get("accountId") == new else {"accountId": new}
+    if kind == "users":
+        new = [users(v) for v in _items(value)]
+        same = set(new) == {c.get("accountId") for c in current or []}
+        return None if same else [{"accountId": a} for a in new]
+    if kind == "parent":
+        new = flatten(value).strip().upper()
+        return None if flatten(current).upper() == new else {"key": new}
+    if kind == "sprint":
+        sprints = value if isinstance(value, list) else [value]
+        last = sprints[-1]  # JSON holds every sprint the issue was in; the last is current
+        sprint_id = last.get("id") if isinstance(last, dict) else flatten(last).strip()
+        if not str(sprint_id).isdigit():
+            raise Skip(f"give the sprint id, not '{sprint_id}'")
+        new = int(sprint_id)
+        return None if new in {s.get("id") for s in current or []} else new
+    raise Skip("this field type can't be updated")
+
+
+# --- planning ----------------------------------------------------------------
+
+
+def map_columns(
+    headers: list[str], known: list[dict], include_status: bool
+) -> tuple[list[Column], list[str]]:
+    """Columns that name a field, and notes for the ones that don't."""
+    columns: list[Column] = []
+    ignored: list[str] = []
+    for header in headers:
+        field_id, why = resolve_root(header.strip(), known)
+        if not field_id:
+            if why == "not on this Jira site":
+                why = "not a field, so can't be written back"
+            ignored.append(f"{header} ({why})")
+        elif field_id == "status" and not include_status:
+            continue
+        elif any(c.field_id == field_id for c in columns):
+            ignored.append(f"{header} (same field as an earlier column)")
+        else:
+            columns.append(Column(header, field_id))
+    return columns, ignored
+
+
+def plan_row(
+    row: ImportRow,
+    key: str,
+    current: dict,
+    editable: dict,
+    columns: list[Column],
+    extra_labels: list[str],
+    users: Callable[[Any], str],
+    transitions: Callable[[str], list[dict]],
+) -> UpdatePlan:
+    plan = UpdatePlan(row, key)
+    for column in columns:
+        value = row.values.get(column.header)
+        if _blank(value):
+            continue
+        if column.field_id == "status":
+            _plan_transition(plan, flatten(value).strip(), current, transitions)
+            continue
+        meta = editable.get(column.field_id)
+        if meta is None:
+            plan.notes.append(f"{column.header} (not on the edit screen)")
+            continue
+        kind = field_kind(column.field_id, meta.get("schema") or {})
+        try:
+            payload = convert(
+                kind, column.field_id, value, current.get(column.field_id), meta, users
+            )
+        except Skip as e:
+            plan.notes.append(f"{column.header} ({e})")
+            continue
+        if payload is not None:
+            plan.fields[column.field_id] = payload
+            plan.changed.append(meta.get("name") or column.field_id)
+
+    extra = [label.strip().replace(" ", "_") for label in extra_labels if label.strip()]
+    if extra:
+        if "labels" not in editable:
+            plan.notes.append("Add label (labels not on the edit screen)")
+        else:
+            now = set(current.get("labels") or [])
+            target = set(plan.fields.get("labels", now)) | set(extra)
+            if target != now:
+                if "labels" not in plan.fields:
+                    plan.changed.append(editable["labels"].get("name") or "labels")
+                plan.fields["labels"] = sorted(target)
+    return plan
+
+
+def _plan_transition(plan: UpdatePlan, target: str, current: dict, transitions) -> None:
+    now = flatten(current.get("status"))
+    if now.lower() == target.lower():
+        return
+    for t in transitions(plan.key):
+        if flatten(t.get("to")).lower() == target.lower():
+            plan.transition = (t["id"], flatten(t.get("to")))
+            return
+    plan.notes.append(f"status (no transition from {now} to {target})")
+
+
+def prepare_updates(
+    client: JiraClient,
+    rows: list[ImportRow],
+    headers: list[str],
+    extra_labels: list[str],
+    progress: Progress | None = None,
+) -> tuple[list[UpdatePlan], list[str]]:
+    """Read everything needed and plan each row. Returns (plans, ignored
+    columns). Nothing is changed in Jira."""
+    include_status = any(h.strip().lower() == "status" for h in headers)
+    columns, ignored = map_columns(headers, client.fields(), include_status)
+
+    keys: list[str] = []
+    for row in rows:
+        key = row.source_key.strip().upper()
+        if key and key not in keys:
+            keys.append(key)
+
+    wanted = list(dict.fromkeys([*CONTEXT_FIELDS, *(c.field_id for c in columns)]))
     current: dict[str, dict] = {}
     for start in range(0, len(keys), BULK_FETCH_LIMIT):
-        batch = keys[start : start + BULK_FETCH_LIMIT]
-        issues, _ = client.bulk_fetch(batch, UPDATABLE_FIELDS)
+        issues, _ = client.bulk_fetch(keys[start : start + BULK_FETCH_LIMIT], wanted)
         for issue in issues:
             current[issue["key"].upper()] = issue.get("fields", {})
         if progress:
             progress(min(start + BULK_FETCH_LIMIT, len(keys)), len(keys))
-    return current
 
+    # The edit screen depends on project and issue type: ask once per pair.
+    screens: dict[tuple[str, str], dict] = {}
+    for key, fields in current.items():
+        screen = (flatten(fields.get("project")), flatten(fields.get("issuetype")))
+        if screen not in screens:
+            screens[screen] = client.editmeta(key)
 
-def _names(values) -> set[str]:
-    return {flatten(v) for v in values or []} - {""}
+    # A column no screen can edit is reported once, not on every row.
+    editable_anywhere = {f for meta in screens.values() for f in meta} | {"status"}
+    for column in list(columns):
+        if current and column.field_id not in editable_anywhere:
+            columns.remove(column)
+            ignored.append(f"{column.header} (not editable)")
 
-
-def plan_updates(
-    rows: list[ImportRow],
-    current: dict[str, dict],
-    carry: Iterable[str],
-    extra_labels: Iterable[str] = (),
-) -> list[UpdatePlan]:
-    carry = set(carry)
-    extra = [label.strip().replace(" ", "_") for label in extra_labels if label.strip()]
+    users = UserLookup(client)
     plans: list[UpdatePlan] = []
     seen: set[str] = set()
     for row in rows:
         key = row.source_key.strip().upper()
-        plan = UpdatePlan(row, key)
-        plans.append(plan)
         if not key:
-            plan.error = "no key"
-            continue
-        if key in seen:
-            plan.error = "key appears earlier in the file"
-            continue
-        seen.add(key)
-        now = current.get(key)
-        if now is None:
-            plan.error = "not found on this site (or no permission)"
-            continue
-
-        changes = plan.fields
-        if "summary" in carry and row.summary and row.summary != (now.get("summary") or ""):
-            changes["summary"] = row.summary
-        if "description" in carry and row.description:
-            # compare as text: CSV can't carry formatting, so equal text is no change
-            if adf_to_text(row.description) != adf_to_text(now.get("description")):
-                changes["description"] = row.description
-        if "priority" in carry and row.priority:
-            if row.priority != flatten(now.get("priority")):
-                changes["priority"] = {"name": row.priority}
-        if "components" in carry and row.components:
-            if set(row.components) != _names(now.get("components")):
-                changes["components"] = [{"name": c} for c in row.components]
-        if "duedate" in carry and row.duedate:
-            if row.duedate[:10] != (now.get("duedate") or ""):
-                changes["duedate"] = row.duedate[:10]
-        old_labels = _names(now.get("labels"))
-        new_labels = (
-            {label.replace(" ", "_") for label in row.labels}
-            if "labels" in carry and row.labels
-            else set(old_labels)
-        )
-        new_labels |= set(extra)
-        if new_labels != old_labels:
-            changes["labels"] = sorted(new_labels)
-    return plans
+            plans.append(UpdatePlan(row, key, error="no key"))
+        elif key in seen:
+            plans.append(UpdatePlan(row, key, error="key appears earlier in the file"))
+        elif key not in current:
+            plans.append(UpdatePlan(row, key, error="not found on this site (or no permission)"))
+        else:
+            seen.add(key)
+            fields = current[key]
+            screen = screens[(flatten(fields.get("project")), flatten(fields.get("issuetype")))]
+            plans.append(
+                plan_row(row, key, fields, screen, columns, extra_labels, users, client.transitions)
+            )
+    return plans, ignored
 
 
 def apply_updates(
     client: JiraClient, plans: list[UpdatePlan], progress: Progress | None = None
 ) -> list[UpdatePlan]:
-    todo = [p for p in plans if p.fields and not p.error]
+    """Edit fields first, then transition: a transition may check the fields."""
+    todo = [p for p in plans if p.has_changes]
     for n, plan in enumerate(todo, 1):
         try:
-            client.edit_issue(plan.key, plan.fields)
+            if plan.fields:
+                client.edit_issue(plan.key, plan.fields)
+            if plan.transition:
+                client.transition(plan.key, plan.transition[0])
             plan.done = True
-        except (JiraError, requests.RequestException) as e:  # one bad issue mustn't stop the rest
+        except (JiraError, requests.RequestException) as e:  # one failure mustn't stop the rest
             plan.error = str(e)
         if progress:
             progress(n, len(todo))

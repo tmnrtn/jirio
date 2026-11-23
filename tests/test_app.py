@@ -14,12 +14,23 @@ def test_main_window_builds(qapp, tmp_path):
         assert window.presets["Release"].format == "csv"
         assert "Release" in window.settings.value("presets")
 
+        form = window.import_form
         window.mode_update.setChecked(True)
         assert window.import_btn.text() == "Preview updates…"
-        assert not window.project.isEnabled() and not window.carry["issuetype"].isEnabled()
+        assert not window.project.isEnabled()
+        assert form.isRowVisible(window.update_columns)
+        assert not form.isRowVisible(window.carry_row)
         window.mode_create.setChecked(True)
         assert window.import_btn.text() == "Create issues"
-        assert not window.carry["summary"].isEnabled()
+        assert not form.isRowVisible(window.update_columns)
+        assert form.isRowVisible(window.carry_row)
+
+        from jirio.importer import ImportRow
+
+        window.rows = [ImportRow("A-1", "s", values={"Summary": "s", "status": "Done"})]
+        window._fill_update_columns()
+        texts = [window.update_columns.item(i).text() for i in range(2)]
+        assert texts == ["Summary", "status (via workflow transition)"]
     finally:
         window.close()
         window.deleteLater()

@@ -20,6 +20,8 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QInputDialog,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
@@ -39,9 +41,9 @@ from .client import JiraClient, JiraError, normalise_site
 from .exporter import DEFAULT_FIELDS, csv_columns, fetch_issues, write_csv, write_json
 from .fieldpicker import FieldPickerDialog
 from .fieldspec import plan_fields
-from .importer import IMPORTABLE_FIELDS, ImportResult, ImportRow, import_rows, load_rows
+from .importer import IMPORTABLE_FIELDS, ImportResult, ImportRow, columns_in, import_rows, load_rows
 from .presets import DEFAULT_PRESETS, ExportPreset, dump_presets, load_presets
-from .updater import UPDATABLE_FIELDS, UpdatePlan, apply_updates, fetch_current, plan_updates
+from .updater import UpdatePlan, apply_updates, prepare_updates
 
 TOKEN_URL = "https://id.atlassian.com/manage-profile/security/api-tokens"
 
@@ -369,9 +371,9 @@ class MainWindow(QMainWindow):
         mode_row.addStretch()
         self.mode_update.toggled.connect(self._on_mode_changed)
         self.project = QLineEdit(placeholderText="Target project key, e.g. ABC")
-        carry_row = QHBoxLayout()
+        carry_row = self.carry_row = QHBoxLayout()
         self.carry: dict[str, QCheckBox] = {}
-        for name in dict.fromkeys(["summary", *IMPORTABLE_FIELDS, *UPDATABLE_FIELDS]):
+        for name in IMPORTABLE_FIELDS:
             box = QCheckBox(name)
             box.setChecked(True)
             self.carry[name] = box
@@ -384,6 +386,16 @@ class MainWindow(QMainWindow):
         form.addRow("Mode", mode_row)
         form.addRow("Project", self.project)
         form.addRow("Copy fields", carry_row)
+        self.update_columns = QListWidget()
+        self.update_columns.setFlow(QListWidget.Flow.LeftToRight)
+        self.update_columns.setWrapping(True)
+        self.update_columns.setMaximumHeight(72)
+        self.update_columns.setToolTip(
+            "Columns from the file. Each one that names an editable field updates it; "
+            "blank cells leave the field alone.\nstatus moves the issue through its workflow."
+        )
+        form.addRow("Update columns", self.update_columns)
+        self.import_form = form
         form.addRow("Add label", self.extra_label)
         form.addRow(self.import_btn)
         layout.addLayout(form)
@@ -393,12 +405,19 @@ class MainWindow(QMainWindow):
     def _on_mode_changed(self) -> None:
         update = self.mode_update.isChecked()
         self.project.setEnabled(not update)
-        # create always sets summary; an edit can't change the issue type
-        self.carry["summary"].setEnabled(update)
-        self.carry["summary"].setChecked(True)
-        self.carry["issuetype"].setEnabled(not update)
+        self.import_form.setRowVisible(self.carry_row, not update)
+        self.import_form.setRowVisible(self.update_columns, update)
         self.import_btn.setText("Preview updates…" if update else "Create issues")
-        self.carry["summary"].setToolTip("" if update else "Always set when creating")
+
+    def _fill_update_columns(self) -> None:
+        self.update_columns.clear()
+        for header in columns_in(self.rows):
+            status = header.strip().lower() == "status"
+            item = QListWidgetItem(f"{header} (via workflow transition)" if status else header)
+            item.setData(Qt.ItemDataRole.UserRole, header)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(Qt.CheckState.Checked)
+            self.update_columns.addItem(item)
 
     def choose_import_file(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -424,6 +443,7 @@ class MainWindow(QMainWindow):
             ]
             for col, text in enumerate(cells):
                 self.table.setItem(i, col, QTableWidgetItem(text))
+        self._fill_update_columns()
         self._log(f"Loaded {len(self.rows)} issues from {path}")
 
     def run_import(self) -> None:
@@ -470,31 +490,42 @@ class MainWindow(QMainWindow):
         return [self.extra_label.text().strip()] if self.extra_label.text().strip() else []
 
     def run_update(self) -> None:
-        """Fetch the current values, show what would change, then ask before
+        """Read the current values, show what would change, then ask before
         applying anything."""
         client = self._client()
         if not client:
             return
-        rows, carry, extra = self.rows, self._carried(UPDATABLE_FIELDS), self._extra_labels()
-        keys = list(dict.fromkeys(r.source_key.strip().upper() for r in rows if r.source_key))
+        headers = [
+            item.data(Qt.ItemDataRole.UserRole)
+            for item in (self.update_columns.item(i) for i in range(self.update_columns.count()))
+            if item.checkState() == Qt.CheckState.Checked
+        ]
+        rows, extra = self.rows, self._extra_labels()
 
-        def preview(progress):
-            return plan_updates(rows, fetch_current(client, keys, progress), carry, extra)
-
-        def confirm(plans: list[UpdatePlan]) -> None:
-            self._show_update_plans(plans)
-            todo = [p for p in plans if p.fields and not p.error]
+        def confirm(result) -> None:
+            plans, ignored = result
+            if ignored:
+                self._log("Columns not used: " + "; ".join(ignored))
+            for i, plan in enumerate(plans):
+                self._set_result(i, plan.describe())
+            todo = [p for p in plans if p.has_changes]
             skipped = sum(1 for p in plans if p.error)
             unchanged = len(plans) - len(todo) - skipped
-            self._log(f"Preview: {len(todo)} to update, {unchanged} unchanged, {skipped} skipped")
+            partial = sum(1 for p in todo if p.notes)
+            self._log(
+                f"Preview: {len(todo)} to update ({partial} with values not applied), "
+                f"{unchanged} with nothing to change, {skipped} skipped"
+            )
             if not todo:
                 return
+            moves = sum(1 for p in todo if p.transition)
             answer = QMessageBox.question(
                 self,
                 "jirio",
-                f"Update {len(todo)} issues on {client.base}?\n\n"
-                f"{unchanged} unchanged and {skipped} skipped rows are left alone. "
-                "The Result column shows each row's changes.",
+                f"Update {len(todo)} issues on {client.base}"
+                + (f", moving {moves} to a new status" if moves else "")
+                + "?\n\nThe Result column shows each row's changes, and any values "
+                "that can't be applied.",
             )
             if answer == QMessageBox.StandardButton.Yes:
                 self._log(f"Updating {len(todo)} issues")
@@ -503,27 +534,22 @@ class MainWindow(QMainWindow):
                     self._show_update_results,
                 )
 
-        self._log(f"Fetching {len(keys)} issues to compare")
-        self._run(preview, confirm)
+        self._log("Reading the current values to compare")
+        self._run(lambda progress: prepare_updates(client, rows, headers, extra, progress), confirm)
 
-    def _show_update_plans(self, plans: list[UpdatePlan]) -> None:
-        for i, plan in enumerate(plans):
-            if plan.error:
-                text = f"skip: {plan.error}"
-            elif plan.fields:
-                text = "will change: " + ", ".join(plan.changed)
-            else:
-                text = "no change"
-            self.table.setItem(i, 5, QTableWidgetItem(text))
+    def _set_result(self, row: int, text: str) -> None:
+        item = QTableWidgetItem(text)
+        item.setToolTip(text)  # results can be longer than the column
+        self.table.setItem(row, 5, item)
 
     def _show_update_results(self, plans: list[UpdatePlan]) -> None:
         updated = 0
         for i, plan in enumerate(plans):
             if plan.done:
                 updated += 1
-                self.table.setItem(i, 5, QTableWidgetItem("updated: " + ", ".join(plan.changed)))
-            elif plan.fields and plan.error:
-                self.table.setItem(i, 5, QTableWidgetItem(f"failed: {plan.error}"))
+                self._set_result(i, plan.describe())
+            elif plan.error and (plan.fields or plan.transition):
+                self._set_result(i, f"failed: {plan.error}")
                 self._log(f"{plan.key}: {plan.error}")
         self._log(f"Updated {updated} issues")
 

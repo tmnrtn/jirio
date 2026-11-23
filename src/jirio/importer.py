@@ -32,6 +32,8 @@ class ImportRow:
     labels: list[str] = field(default_factory=list)
     components: list[str] = field(default_factory=list)
     duedate: str = ""
+    # every source value as found: JSON fields by id, or CSV cells by header
+    values: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -81,10 +83,26 @@ def load_rows(path: Path) -> list[ImportRow]:
     if path.suffix.lower() == ".json":
         doc = json.loads(path.read_text(encoding="utf-8"))
         issues = doc["issues"] if isinstance(doc, dict) else doc
-        return [row_from_fields(i.get("key", ""), i.get("fields", {})) for i in issues]
+        raw = [(i.get("key", ""), i.get("fields", {})) for i in issues]
+        return [_with_values(row_from_fields(key, f), f) for key, f in raw]
     with open(path, newline="", encoding="utf-8-sig") as f:
-        rows = [_normalise_headers(r) for r in csv.DictReader(f)]
-    return [row_from_fields(r.get("key", ""), r) for r in rows]
+        cells = [{h: v for h, v in r.items() if h is not None} for r in csv.DictReader(f)]
+    rows = []
+    for row in cells:
+        loose = _normalise_headers(row)
+        values = {h: v for h, v in row.items() if h.strip().lower() != "key"}
+        rows.append(_with_values(row_from_fields(loose.get("key", ""), loose), values))
+    return rows
+
+
+def _with_values(row: ImportRow, values: dict) -> ImportRow:
+    row.values = dict(values)
+    return row
+
+
+def columns_in(rows: list[ImportRow]) -> list[str]:
+    """Every column (CSV header or JSON field id) in the file, in first-seen order."""
+    return list(dict.fromkeys(h for row in rows for h in row.values))
 
 
 def _normalise_headers(row: dict) -> dict:
