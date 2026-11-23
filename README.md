@@ -29,8 +29,19 @@ on Linux), never in a settings file.
 
 ## Running
 
-Download a build from [Releases](../../releases) (Windows `.exe`, macOS `.app`,
-Linux binary), or run from source:
+From [Releases](../../releases):
+
+| File | |
+|---|---|
+| `jirio-setup-<version>.exe` | **Windows installer.** Installs for you only (no admin rights needed), adds a Start Menu shortcut, optionally a desktop one, and an uninstaller in *Settings → Apps*. Installing a newer version upgrades in place. |
+| `jirio-portable-<version>.exe` | Windows, single file, nothing to install (slower to start). |
+| `jirio-<version>.dmg` | macOS (Apple Silicon): open it and drag jirio to Applications. |
+| `jirio-linux-<version>` | Linux, single file. |
+
+The builds are unsigned, so Windows SmartScreen ("More info → Run anyway")
+and macOS Gatekeeper (right-click the app → Open) warn on first launch.
+
+Or run from source:
 
 ```bash
 python -m venv .venv
@@ -126,12 +137,13 @@ joined by `; `. On import, headers match loosely (`Issue Type` = `issuetype`).
 Tests mock the Jira API with `responses`; the GUI smoke test runs headless
 (`QT_QPA_PLATFORM=offscreen`). CI runs both on every push and PR.
 
-**Releases:** push a `v*` tag (e.g. `git tag v0.1.0 && git push origin v0.1.0`)
-and `.github/workflows/build.yml` builds single-file PyInstaller binaries on
-Windows, macOS and Linux and attaches them to a GitHub release. Run it by hand
-from the Actions tab to get the binaries as artifacts without releasing. The
-builds are unsigned, so Windows SmartScreen and macOS Gatekeeper will warn on
-first launch (macOS: right-click → Open).
+**Releases:** bump the version in `pyproject.toml` and `src/jirio/__init__.py`,
+then push a `v*` tag. `.github/workflows/build.yml` builds on Windows, macOS and
+Linux with PyInstaller. On Windows it compiles the installer from
+`installer/jirio.iss` (Inno Setup), installs it silently, checks jirio starts,
+and uninstalls it. Then it attaches everything to a GitHub release. Run the
+workflow by hand from the Actions tab to get the files as artifacts without
+releasing.
 
 Jira endpoints used: `GET /rest/api/3/myself`, `GET /rest/api/3/field`,
 `POST /rest/api/3/search/jql` (token-paged search),
