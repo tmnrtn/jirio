@@ -1,0 +1,127 @@
+"""Minimal Jira Cloud REST v3 client using basic auth (email + API token)."""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable, Iterator
+from typing import Any
+
+import requests
+
+BULK_CREATE_LIMIT = 50  # Jira's cap on issues per /issue/bulk request
+SEARCH_PAGE_SIZE = 100
+
+
+class JiraError(Exception):
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status
+
+
+def normalise_site(site: str) -> str:
+    """Accept 'acme', 'acme.atlassian.net' or a full URL; return 'https://host'."""
+    site = site.strip().rstrip("/")
+    if not site:
+        raise ValueError("Jira site is required")
+    if "://" not in site:
+        if "." not in site:
+            site = f"{site}.atlassian.net"
+        site = f"https://{site}"
+    return site
+
+
+def _error_text(resp: requests.Response) -> str:
+    try:
+        body = resp.json()
+    except ValueError:
+        return resp.text[:500] or resp.reason
+    parts = list(body.get("errorMessages") or [])
+    parts += [f"{k}: {v}" for k, v in (body.get("errors") or {}).items()]
+    return "; ".join(parts) or resp.reason
+
+
+def _raise_for(resp: requests.Response) -> None:
+    if resp.status_code == 401:
+        raise JiraError("Authentication failed: check the email and API token", 401)
+    if resp.status_code == 403:
+        raise JiraError(f"Permission denied: {_error_text(resp)}", 403)
+    if not resp.ok:
+        raise JiraError(f"{resp.status_code} {_error_text(resp)}", resp.status_code)
+
+
+class JiraClient:
+    def __init__(
+        self,
+        site: str,
+        email: str,
+        token: str,
+        session: requests.Session | None = None,
+        max_retries: int = 5,
+        sleep: Callable[[float], None] = time.sleep,
+    ):
+        self.base = normalise_site(site)
+        self.session = session or requests.Session()
+        self.session.auth = (email, token)
+        self.session.headers.update({"Accept": "application/json"})
+        self.max_retries = max_retries
+        self._sleep = sleep
+
+    def _send(self, method: str, path: str, **kwargs: Any) -> requests.Response:
+        """Send a request, backing off and retrying while Jira rate-limits (429)."""
+        url = f"{self.base}/rest/api/3/{path.lstrip('/')}"
+        for attempt in range(self.max_retries + 1):
+            resp = self.session.request(method, url, timeout=60, **kwargs)
+            if resp.status_code != 429 or attempt == self.max_retries:
+                return resp
+            self._sleep(float(resp.headers.get("Retry-After", 2**attempt)))
+        raise AssertionError("unreachable")
+
+    def _request(self, method: str, path: str, **kwargs: Any) -> Any:
+        resp = self._send(method, path, **kwargs)
+        _raise_for(resp)
+        return resp.json() if resp.content else None
+
+    def myself(self) -> dict:
+        return self._request("GET", "myself")
+
+    def fields(self) -> list[dict]:
+        """All fields, including custom ones; used to map names to ids."""
+        return self._request("GET", "field")
+
+    def search(
+        self, jql: str, fields: list[str], page_size: int = SEARCH_PAGE_SIZE
+    ) -> Iterator[dict]:
+        """Yield every issue matching the JQL, following nextPageToken pages."""
+        token: str | None = None
+        while True:
+            body: dict[str, Any] = {"jql": jql, "fields": fields, "maxResults": page_size}
+            if token:
+                body["nextPageToken"] = token
+            page = self._request("POST", "search/jql", json=body)
+            yield from page.get("issues", [])
+            token = page.get("nextPageToken")
+            if page.get("isLast", True) or not token:
+                return
+
+    def count(self, jql: str) -> int:
+        return self._request("POST", "search/approximate-count", json={"jql": jql})["count"]
+
+    def bulk_create(self, issue_fields: list[dict]) -> tuple[list[dict], list[dict]]:
+        """Create up to 50 issues. Returns (created, errors) as Jira reports them;
+        each error carries failedElementNumber, the index into issue_fields."""
+        if len(issue_fields) > BULK_CREATE_LIMIT:
+            raise ValueError(f"at most {BULK_CREATE_LIMIT} issues per bulk request")
+        body = {"issueUpdates": [{"fields": f} for f in issue_fields]}
+        resp = self._send("POST", "issue/bulk", json=body)
+        # When every issue in the batch fails Jira answers 400, but the body
+        # still carries the per-issue errors, so read them rather than raising.
+        if resp.status_code == 400:
+            try:
+                result = resp.json()
+            except ValueError:
+                result = {}
+            if isinstance(result.get("errors"), list) and result["errors"]:
+                return result.get("issues", []), result["errors"]
+        _raise_for(resp)
+        result = resp.json()
+        return result.get("issues", []), result.get("errors", [])

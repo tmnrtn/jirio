@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+*.spec
+*.egg-info/
+# exports often contain work data; keep them out of the repo
+*.jirio.json
+*.jirio.csv
