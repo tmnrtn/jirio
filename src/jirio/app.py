@@ -12,11 +12,13 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
+    QComboBox,
     QFileDialog,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLineEdit,
     QMainWindow,
     QMessageBox,
@@ -35,7 +37,9 @@ from PySide6.QtWidgets import (
 from . import __version__, credentials
 from .client import JiraClient, JiraError, normalise_site
 from .exporter import DEFAULT_FIELDS, fetch_issues, resolve_fields, write_csv, write_json
+from .fieldpicker import FieldPickerDialog
 from .importer import IMPORTABLE_FIELDS, ImportResult, ImportRow, import_rows, load_rows
+from .presets import ExportPreset, dump_presets, load_presets
 
 TOKEN_URL = "https://id.atlassian.com/manage-profile/security/api-tokens"
 
@@ -69,6 +73,8 @@ class MainWindow(QMainWindow):
         self.settings = QSettings("jirio", "jirio")
         self.worker: Worker | None = None
         self.rows: list[ImportRow] = []
+        self.known_fields: dict[str, list[dict]] = {}  # per site, fetched on demand
+        self.presets = load_presets(self.settings.value("presets", ""))
 
         central = QWidget()
         layout = QVBoxLayout(central)
@@ -179,6 +185,12 @@ class MainWindow(QMainWindow):
             "Comma-separated field ids or names, e.g. summary, status, Story Points. "
             "Use *all for every field (JSON is best for that)."
         )
+        choose = QPushButton("Choose…")
+        choose.setToolTip("Browse the fields on your Jira site")
+        choose.clicked.connect(self.choose_fields)
+        fields_row = QHBoxLayout()
+        fields_row.addWidget(self.fields)
+        fields_row.addWidget(choose)
         self.fmt_json = QRadioButton("JSON (lossless, re-importable)")
         self.fmt_csv = QRadioButton("CSV (for Excel; rich text flattened)")
         self.fmt_json.setChecked(True)
@@ -186,13 +198,93 @@ class MainWindow(QMainWindow):
         fmt.addWidget(self.fmt_json)
         fmt.addWidget(self.fmt_csv)
         fmt.addStretch()
+
+        self.preset = QComboBox()
+        self.preset.setMinimumWidth(220)
+        self.preset.activated.connect(self.apply_preset)
+        save_preset = QPushButton("Save as…")
+        save_preset.clicked.connect(self.save_preset)
+        delete_preset = QPushButton("Delete")
+        delete_preset.clicked.connect(self.delete_preset)
+        preset_row = QHBoxLayout()
+        preset_row.addWidget(self.preset)
+        preset_row.addWidget(save_preset)
+        preset_row.addWidget(delete_preset)
+        preset_row.addStretch()
+        self._refresh_presets()
+
         self.export_btn = QPushButton("Export…")
         self.export_btn.clicked.connect(self.export)
         form.addRow("JQL", self.jql)
-        form.addRow("Fields", self.fields)
+        form.addRow("Saved format", preset_row)
+        form.addRow("Fields", fields_row)
         form.addRow("Format", fmt)
         form.addRow(self.export_btn)
         return tab
+
+    def choose_fields(self) -> None:
+        client = self._client()
+        if not client:
+            return
+        if client.base in self.known_fields:
+            self._open_field_picker(self.known_fields[client.base])
+            return
+
+        def loaded(fields: list[dict]) -> None:
+            self.known_fields[client.base] = fields
+            self._open_field_picker(fields)
+
+        self._run(lambda _: client.fields(), loaded)
+
+    def _open_field_picker(self, known: list[dict]) -> None:
+        current = [f for f in self.fields.text().split(",") if f.strip()]
+        dialog = FieldPickerDialog(known, current, self)
+        if dialog.exec():
+            self.fields.setText(", ".join(dialog.selected_tokens()))
+
+    def _refresh_presets(self, select: str = "") -> None:
+        self.preset.clear()
+        self.preset.addItem("(none)" if self.presets else "(no saved formats yet)", "")
+        for name in sorted(self.presets, key=str.lower):
+            self.preset.addItem(name, name)
+        self.preset.setCurrentIndex(max(self.preset.findData(select), 0))
+
+    def apply_preset(self) -> None:
+        preset = self.presets.get(self.preset.currentData() or "")
+        if preset:
+            self.fields.setText(", ".join(preset.fields))
+            (self.fmt_csv if preset.format == "csv" else self.fmt_json).setChecked(True)
+
+    def save_preset(self) -> None:
+        fields = [f.strip() for f in self.fields.text().split(",") if f.strip()]
+        if not fields:
+            QMessageBox.warning(self, "jirio", "Choose some fields first.")
+            return
+        name, ok = QInputDialog.getText(
+            self, "Save export format", "Name:", text=self.preset.currentData() or ""
+        )
+        name = name.strip()
+        if not ok or not name:
+            return
+        if name in self.presets and name != self.preset.currentData():
+            answer = QMessageBox.question(self, "jirio", f"Replace the saved format '{name}'?")
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        fmt = "csv" if self.fmt_csv.isChecked() else "json"
+        self.presets[name] = ExportPreset(fields, fmt)
+        self.settings.setValue("presets", dump_presets(self.presets))
+        self._refresh_presets(select=name)
+        self._log(f"Saved export format '{name}' ({len(fields)} fields, {fmt.upper()})")
+
+    def delete_preset(self) -> None:
+        name = self.preset.currentData()
+        if not name:
+            return
+        answer = QMessageBox.question(self, "jirio", f"Delete the saved format '{name}'?")
+        if answer == QMessageBox.StandardButton.Yes:
+            del self.presets[name]
+            self.settings.setValue("presets", dump_presets(self.presets))
+            self._refresh_presets()
 
     def export(self) -> None:
         client = self._client()

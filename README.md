@@ -5,7 +5,13 @@ email address and an [Atlassian API token](https://id.atlassian.com/manage-profi
 
 - **Export** the issues matching a JQL query to **JSON** (lossless; rich text
   kept as Atlassian Document Format) or **CSV** (opens in Excel; rich text
-  flattened to plain text).
+  flattened to plain text). **Choose…** lists every field on your site,
+  system and custom, with its id and type. Filter it, pick fields and set
+  their order (that's the CSV column order).
+- **Saved formats** keep a named field list plus JSON/CSV choice, so a
+  regular export is one click. The JQL isn't saved, so one format works for
+  any query. Custom fields are saved by name when the name is unique, so a
+  format also carries over to another Jira site.
 - **Import** a jirio JSON or CSV file into a project: each row becomes a new
   issue, created in batches of 50. Preview the rows first, pick which fields to
   copy, and optionally tag every created issue with a label so you can find

@@ -35,12 +35,14 @@ Progress = Callable[[int], None]
 
 def resolve_fields(requested: Iterable[str], known: list[dict]) -> list[str]:
     """Map each requested field (id, key or display name, any case) to its id.
+    An id or key match beats a name match, since names needn't be unique.
     Unknown names are kept as given so Jira can report them."""
     lookup: dict[str, str] = {}
-    for field in known:
-        for alias in (field.get("id"), field.get("key"), field.get("name")):
-            if alias:
-                lookup.setdefault(alias.lower(), field["id"])
+    for attrs in (("id", "key"), ("name",)):
+        for field in known:
+            for attr in attrs:
+                if field.get(attr):
+                    lookup.setdefault(field[attr].lower(), field["id"])
     resolved = []
     for name in requested:
         name = name.strip()
@@ -49,6 +51,23 @@ def resolve_fields(requested: Iterable[str], known: list[dict]) -> list[str]:
             if field_id not in resolved:
                 resolved.append(field_id)
     return resolved
+
+
+def field_token(field: dict, known: list[dict]) -> str:
+    """How to write a field in the Fields box: system fields by id (already
+    readable: summary, status), custom fields by name when that name is
+    unambiguous (Story Points rather than customfield_10016), else by id."""
+    if not field.get("custom"):
+        return field["id"]
+    name = (field.get("name") or "").strip()
+    lowered = name.lower()
+    clashes = sum(1 for f in known if (f.get("name") or "").strip().lower() == lowered)
+    taken = any(
+        lowered in ((f.get("id") or "").lower(), (f.get("key") or "").lower()) for f in known
+    )
+    if name and "," not in name and clashes == 1 and not taken:
+        return name
+    return field["id"]
 
 
 def fetch_issues(
