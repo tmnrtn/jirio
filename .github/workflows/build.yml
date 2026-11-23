@@ -14,8 +14,8 @@ jobs:
         os: [windows-latest, macos-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - run: pip install -e ".[build]"
@@ -23,7 +23,7 @@ jobs:
       - name: Zip the macOS app bundle
         if: runner.os == 'macOS'
         run: cd dist && ditto -c -k --keepParent jirio.app jirio-macos.zip && rm -rf jirio.app jirio
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: jirio-${{ runner.os }}
           path: dist/*
@@ -35,7 +35,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
       - run: |
