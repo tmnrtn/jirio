@@ -1,10 +1,4 @@
-import os
-
-import pytest
-
 from jirio.exporter import field_token, resolve_fields
-
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 KNOWN = [
     {"id": "summary", "key": "summary", "name": "Summary", "custom": False},
@@ -41,12 +35,18 @@ def test_tokens_resolve_back_to_the_same_fields():
     assert resolve_fields(tokens, KNOWN) == [f["id"] for f in KNOWN]
 
 
-def test_dialog_add_remove_and_order():
-    QtWidgets = pytest.importorskip("PySide6.QtWidgets")
-    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+def test_dialog_add_remove_and_order(qapp):
     from jirio.fieldpicker import ID_ROLE, FieldPickerDialog
 
     dialog = FieldPickerDialog(KNOWN, ["summary", "Story Points", "bogus"])
+    try:
+        _exercise(dialog, ID_ROLE)
+    finally:
+        dialog.deleteLater()
+        qapp.processEvents()
+
+
+def _exercise(dialog, ID_ROLE):  # noqa: N803 (Qt constant)
     assert dialog.selected_tokens() == ["summary", "Story Points", "bogus"]
     available = {dialog.available.item(i).data(ID_ROLE) for i in range(dialog.available.count())}
     assert "summary" not in available and "status" in available and "*all" in available
@@ -71,5 +71,3 @@ def test_dialog_add_remove_and_order():
     dialog.chosen.item(3).setSelected(True)
     dialog._remove()
     assert dialog.selected_tokens() == ["summary", "status", "Story Points"]
-    dialog.close()
-    app.processEvents()
