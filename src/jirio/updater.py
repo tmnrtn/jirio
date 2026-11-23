@@ -27,7 +27,7 @@ from typing import Any
 
 import requests
 
-from .adf import adf_to_text, is_adf, text_to_adf
+from .adf import adf_problems, adf_to_text, is_adf, repair_adf, text_to_adf
 from .client import BULK_FETCH_LIMIT, JiraClient, JiraError
 from .exporter import flatten
 from .fieldspec import resolve_root
@@ -61,11 +61,15 @@ class UpdatePlan:
     row: ImportRow
     key: str
     fields: dict = field(default_factory=dict)  # only what changes
-    changed: list[str] = field(default_factory=list)  # display names, for the preview
+    names: dict = field(default_factory=dict)  # field id -> display name, for the preview
     transition: tuple[str, str] | None = None  # (transition id, target status)
     notes: list[str] = field(default_factory=list)  # values skipped, with why
     error: str = ""  # the whole row is skipped
     done: bool = False
+
+    @property
+    def changed(self) -> list[str]:
+        return [self.names.get(f, f) for f in self.fields]
 
     @property
     def has_changes(self) -> bool:
@@ -197,6 +201,11 @@ def convert(
         return None if new == (current or "").strip() else new
     if kind == "richtext":
         if is_adf(value):
+            value = repair_adf(value)
+            problems = adf_problems(value)
+            if problems:  # Jira would reject the whole edit, not just this field
+                more = f" (and {len(problems) - 1} more)" if len(problems) > 1 else ""
+                raise Skip(f"invalid rich text: {problems[0]}{more}")
             # JSON carries the formatting, so a formatting-only edit is a change
             return None if _adf_key(value) == _adf_key(current) else value
         new = text_to_adf(flatten(value))
@@ -323,7 +332,7 @@ def plan_row(
             continue
         if payload is not None:
             plan.fields[column.field_id] = payload
-            plan.changed.append(meta.get("name") or column.field_id)
+            plan.names[column.field_id] = meta.get("name") or column.field_id
 
     extra = [label.strip().replace(" ", "_") for label in extra_labels if label.strip()]
     if extra:
@@ -333,8 +342,7 @@ def plan_row(
             now = set(current.get("labels") or [])
             target = set(plan.fields.get("labels", now)) | set(extra)
             if target != now:
-                if "labels" not in plan.fields:
-                    plan.changed.append(editable["labels"].get("name") or "labels")
+                plan.names.setdefault("labels", editable["labels"].get("name") or "labels")
                 plan.fields["labels"] = sorted(target)
     return plan
 
@@ -420,7 +428,7 @@ def apply_updates(
     for n, plan in enumerate(todo, 1):
         try:
             if plan.fields:
-                client.edit_issue(plan.key, plan.fields)
+                _edit(client, plan)
             if plan.transition:
                 client.transition(plan.key, plan.transition[0])
             plan.done = True
@@ -429,3 +437,20 @@ def apply_updates(
         if progress:
             progress(n, len(todo))
     return plans
+
+
+def _edit(client: JiraClient, plan: UpdatePlan) -> None:
+    """Jira rejects a whole edit when any field is bad. If it names the bad
+    fields, drop just those (noting why) and send the rest once more."""
+    try:
+        client.edit_issue(plan.key, plan.fields)
+    except JiraError as e:
+        bad = set(e.field_errors) & set(plan.fields)
+        if e.status != 400 or not bad or bad == set(plan.fields):
+            raise
+        for field_id in bad:
+            del plan.fields[field_id]
+            plan.notes.append(
+                f"{plan.names.get(field_id, field_id)} (Jira: {e.field_errors[field_id]})"
+            )
+        client.edit_issue(plan.key, plan.fields)

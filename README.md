@@ -99,6 +99,11 @@ Rules:
   (`Epic=parent.summary`); read-only fields (created, updated); issue type
   (needs a move); and field types jirio doesn't handle yet (cascading
   selects, Teams). These appear in the log or the *Result* column.
+- **Rich text from JSON is checked before sending.** A lone node where Jira
+  wants a list (`"content": {...}` instead of `[{...}]`) is repaired. Other
+  structural errors skip that field, with the reason, rather than the issue.
+- If Jira still rejects specific fields, jirio retries the issue without them
+  and lists them under *not applied*.
 - Unknown and repeated keys are skipped, never created. One failed issue
   doesn't stop the rest.
 

@@ -373,3 +373,60 @@ def test_issue_type_column_is_reported_once():
     columns, ignored = map_columns(["issuetype", "summary"], [*KNOWN, {"id": "issuetype"}], True)
     assert [c.field_id for c in columns] == ["summary"]
     assert ignored == ["issuetype (an edit can't change the issue type; it needs a move)"]
+
+
+def test_rich_text_is_repaired_or_rejected_before_sending():
+    cell = {"type": "paragraph", "content": [{"type": "text", "text": "x"}]}
+    broken = {
+        "type": "doc",
+        "version": 1,
+        "content": [
+            {
+                "type": "table",
+                "content": [
+                    {"type": "tableRow", "content": [{"type": "tableCell", "content": cell}]}
+                ],
+            }
+        ],
+    }
+    sent = convert("richtext", "cf", broken, None, {}, no_users)
+    assert sent["content"][0]["content"][0]["content"][0]["content"] == [cell]
+
+    unfixable = {"type": "doc", "version": 1, "content": [{"type": "text", "text": ""}]}
+    with pytest.raises(Skip, match="invalid rich text: doc > text: text node without text"):
+        convert("richtext", "cf", unfixable, None, {}, no_users)
+
+
+@responses.activate
+def test_apply_retries_without_the_fields_jira_rejects():
+    from jirio.updater import UpdatePlan
+
+    plan = UpdatePlan(
+        ImportRow("A-1", "x"), "A-1", fields={"summary": "New", "customfield_1": {"type": "doc"}}
+    )
+    responses.put(
+        f"{BASE}/issue/A-1",
+        status=400,
+        json={"errors": {"customfield_1": "Operation value must be an Atlassian Document"}},
+    )
+    responses.put(f"{BASE}/issue/A-1", status=204)
+
+    apply_updates(client(), [plan])
+
+    assert json.loads(responses.calls[1].request.body) == {"fields": {"summary": "New"}}
+    assert plan.done and not plan.error
+    assert plan.notes == ["customfield_1 (Jira: Operation value must be an Atlassian Document)"]
+    assert plan.describe() == (
+        "changed: summary; not applied: customfield_1 (Jira: Operation value must be an "
+        "Atlassian Document)"
+    )
+
+
+@responses.activate
+def test_apply_does_not_retry_when_every_field_is_rejected():
+    from jirio.updater import UpdatePlan
+
+    plan = UpdatePlan(ImportRow("A-1", "x"), "A-1", fields={"summary": "New"})
+    responses.put(f"{BASE}/issue/A-1", status=400, json={"errors": {"summary": "too long"}})
+    apply_updates(client(), [plan])
+    assert len(responses.calls) == 1 and not plan.done and "too long" in plan.error

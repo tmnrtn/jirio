@@ -87,3 +87,63 @@ def text_to_adf(text: str | None) -> dict | None:
             paragraph["content"] = [{"type": "text", "text": line}]
         content.append(paragraph)
     return {"type": "doc", "version": 1, "content": content}
+
+
+# What each container may hold, for the checks below (a subset of the ADF schema:
+# the rules a hand-edited or generated document most often breaks).
+_CHILDREN = {
+    "bulletList": {"listItem"},
+    "orderedList": {"listItem"},
+    "table": {"tableRow"},
+    "tableRow": {"tableHeader", "tableCell"},
+    "tableCell": {"paragraph", "bulletList", "orderedList", "codeBlock", "heading", "panel"},
+    "tableHeader": {"paragraph", "bulletList", "orderedList", "codeBlock", "heading", "panel"},
+}
+
+
+def repair_adf(node: Any) -> Any:
+    """Fix the one unambiguous mistake: a single node where ADF wants a list
+    ("content": {...} rather than "content": [{...}]). Returns a copy."""
+    if isinstance(node, list):
+        return [repair_adf(n) for n in node]
+    if not isinstance(node, dict):
+        return node
+    out = {k: repair_adf(v) for k, v in node.items()}
+    if isinstance(out.get("content"), dict):
+        out["content"] = [out["content"]]
+    if isinstance(out.get("marks"), dict):
+        out["marks"] = [out["marks"]]
+    return out
+
+
+def adf_problems(doc: Any) -> list[str]:
+    """Structural errors Jira would reject the whole edit for. Empty if fine."""
+    problems: list[str] = []
+    if not is_adf(doc):
+        return ["not a rich-text document (type 'doc')"]
+    _check(doc, "doc", problems)
+    return problems
+
+
+def _check(node: Any, path: str, problems: list[str]) -> None:
+    if not isinstance(node, dict) or not isinstance(node.get("type"), str):
+        problems.append(f"{path}: expected a node, found {type(node).__name__}")
+        return
+    kind = node["type"]
+    if kind == "text" and (not isinstance(node.get("text"), str) or not node["text"]):
+        problems.append(f"{path}: text node without text")
+    marks = node.get("marks", [])
+    if not isinstance(marks, list) or not all(isinstance(m, dict) and "type" in m for m in marks):
+        problems.append(f"{path}: marks must be a list of marks")
+    if "content" not in node:
+        return
+    content = node["content"]
+    if not isinstance(content, list):
+        problems.append(f"{path}: {kind} content must be a list")
+        return
+    allowed = _CHILDREN.get(kind)
+    for child in content:
+        where = f"{path} > {child.get('type') if isinstance(child, dict) else '?'}"
+        if allowed and isinstance(child, dict) and child.get("type") not in allowed:
+            problems.append(f"{where}: {child.get('type')} can't go in {kind}")
+        _check(child, where, problems)

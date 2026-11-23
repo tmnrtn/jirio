@@ -14,9 +14,10 @@ SEARCH_PAGE_SIZE = 100
 
 
 class JiraError(Exception):
-    def __init__(self, message: str, status: int | None = None):
+    def __init__(self, message: str, status: int | None = None, field_errors: dict | None = None):
         super().__init__(message)
         self.status = status
+        self.field_errors = field_errors or {}  # Jira's per-field messages, by field id
 
 
 def normalise_site(site: str) -> str:
@@ -47,7 +48,11 @@ def _raise_for(resp: requests.Response) -> None:
     if resp.status_code == 403:
         raise JiraError(f"Permission denied: {_error_text(resp)}", 403)
     if not resp.ok:
-        raise JiraError(f"{resp.status_code} {_error_text(resp)}", resp.status_code)
+        try:
+            errors = resp.json().get("errors") or {}
+        except (ValueError, AttributeError):
+            errors = {}
+        raise JiraError(f"{resp.status_code} {_error_text(resp)}", resp.status_code, errors)
 
 
 class JiraClient:
