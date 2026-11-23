@@ -36,10 +36,11 @@ from PySide6.QtWidgets import (
 
 from . import __version__, credentials
 from .client import JiraClient, JiraError, normalise_site
-from .exporter import DEFAULT_FIELDS, fetch_issues, resolve_fields, write_csv, write_json
+from .exporter import DEFAULT_FIELDS, csv_columns, fetch_issues, write_csv, write_json
 from .fieldpicker import FieldPickerDialog
+from .fieldspec import plan_fields
 from .importer import IMPORTABLE_FIELDS, ImportResult, ImportRow, import_rows, load_rows
-from .presets import ExportPreset, dump_presets, load_presets
+from .presets import DEFAULT_PRESETS, ExportPreset, dump_presets, load_presets
 
 TOKEN_URL = "https://id.atlassian.com/manage-profile/security/api-tokens"
 
@@ -74,7 +75,11 @@ class MainWindow(QMainWindow):
         self.worker: Worker | None = None
         self.rows: list[ImportRow] = []
         self.known_fields: dict[str, list[dict]] = {}  # per site, fetched on demand
-        self.presets = load_presets(self.settings.value("presets", ""))
+        if self.settings.contains("presets"):
+            self.presets = load_presets(self.settings.value("presets", ""))
+        else:  # first run: start with the built-in formats (deletable like any other)
+            self.presets = dict(DEFAULT_PRESETS)
+            self.settings.setValue("presets", dump_presets(self.presets))
 
         central = QWidget()
         layout = QVBoxLayout(central)
@@ -182,8 +187,9 @@ class MainWindow(QMainWindow):
         self.jql.setMaximumHeight(90)
         self.fields = QLineEdit()
         self.fields.setToolTip(
-            "Comma-separated field ids or names, e.g. summary, status, Story Points. "
-            "Use *all for every field (JSON is best for that)."
+            "Comma-separated field ids or names, e.g. summary, status, Story Points.\n"
+            "parent.summary reads a linked issue's field; Epic=parent.summary names "
+            "the CSV column.\n*all exports every field (JSON is best for that)."
         )
         choose = QPushButton("Choose…")
         choose.setToolTip("Browse the fields on your Jira site")
@@ -301,22 +307,35 @@ class MainWindow(QMainWindow):
         requested = [f for f in self.fields.text().split(",") if f.strip()] or DEFAULT_FIELDS
 
         def job(progress):
-            fields = resolve_fields(requested, client.fields())
+            plan = plan_fields(requested, client.fields())
+            if not plan.request:
+                raise ValueError("none of the fields are on this Jira site")
             try:
                 total = client.count(jql)
             except JiraError:  # only feeds the progress bar
                 total = 0
-            issues = fetch_issues(client, jql, fields, lambda n: progress(n, total))
+            issues = fetch_issues(client, jql, plan.request, lambda n: progress(n, total))
             if csv_out:
-                if "*all" in fields:  # expand to the columns actually returned
-                    fields = sorted({k for i in issues for k in i["fields"]})
-                write_csv(Path(path), issues, fields)
+                write_csv(Path(path), issues, csv_columns(plan, issues))
             else:
-                write_json(Path(path), issues, site=client.base, jql=jql, fields=fields)
-            return len(issues)
+                write_json(
+                    Path(path),
+                    issues,
+                    site=client.base,
+                    jql=jql,
+                    entries=requested,
+                    request=plan.request,
+                )
+            return len(issues), plan.skipped
+
+        def done(result) -> None:
+            count, skipped = result
+            if skipped:
+                self._log("Left out: " + "; ".join(skipped))
+            self._log(f"Exported {count} issues to {path}")
 
         self._log(f"Exporting: {jql}")
-        self._run(job, lambda n: self._log(f"Exported {n} issues to {path}"))
+        self._run(job, done)
 
     # --- import -----------------------------------------------------------
 

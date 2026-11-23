@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import csv
 import json
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from .adf import adf_to_text, is_adf
 from .client import JiraClient
+from .fieldspec import Column, FieldPlan, select
 
 DEFAULT_FIELDS = [
     "summary",
@@ -31,26 +32,6 @@ DEFAULT_FIELDS = [
 LIST_SEPARATOR = "; "
 
 Progress = Callable[[int], None]
-
-
-def resolve_fields(requested: Iterable[str], known: list[dict]) -> list[str]:
-    """Map each requested field (id, key or display name, any case) to its id.
-    An id or key match beats a name match, since names needn't be unique.
-    Unknown names are kept as given so Jira can report them."""
-    lookup: dict[str, str] = {}
-    for attrs in (("id", "key"), ("name",)):
-        for field in known:
-            for attr in attrs:
-                if field.get(attr):
-                    lookup.setdefault(field[attr].lower(), field["id"])
-    resolved = []
-    for name in requested:
-        name = name.strip()
-        if name:
-            field_id = lookup.get(name.lower(), name)
-            if field_id not in resolved:
-                resolved.append(field_id)
-    return resolved
 
 
 def field_token(field: dict, known: list[dict]) -> str:
@@ -81,13 +62,18 @@ def fetch_issues(
     return issues
 
 
-def write_json(path: Path, issues: list[dict], *, site: str, jql: str, fields: list[str]) -> None:
+def write_json(
+    path: Path, issues: list[dict], *, site: str, jql: str, entries: list[str], request: list[str]
+) -> None:
+    """Issues exactly as Jira returned them (keyed by field id). Paths and
+    labels only shape CSV columns, so here they're just recorded."""
     doc = {
         "jirio": 1,
         "exported": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "site": site,
         "jql": jql,
-        "fields": fields,
+        "fields": entries,
+        "requested": request,
         "issues": issues,
     }
     Path(path).write_text(json.dumps(doc, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -116,12 +102,23 @@ def flatten(value: Any) -> str:
     return str(value)
 
 
-def write_csv(path: Path, issues: list[dict], fields: list[str]) -> None:
+def csv_columns(plan: FieldPlan, issues: list[dict]) -> list[Column]:
+    """The planned columns, plus (for *all / *navigable) one per field Jira
+    returned that isn't already a column of its own."""
+    columns = list(plan.columns)
+    if plan.wildcard:
+        have = {c.root for c in columns if not c.path}
+        returned = sorted({k for issue in issues for k in issue["fields"]} - have)
+        columns += [Column(field_id, field_id) for field_id in returned]
+    return columns
+
+
+def write_csv(path: Path, issues: list[dict], columns: list[Column]) -> None:
     # utf-8-sig so Excel detects the encoding when the file is double-clicked
     with open(path, "w", newline="", encoding="utf-8-sig") as f:
         writer = csv.writer(f)
-        writer.writerow(["key", *fields])
+        writer.writerow(["key", *(c.label for c in columns)])
         for issue in issues:
             row = [issue["key"]]
-            row += [flatten(issue["fields"].get(name)) for name in fields]
+            row += [flatten(select(issue["fields"].get(c.root), c.path)) for c in columns]
             writer.writerow(row)

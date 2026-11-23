@@ -4,7 +4,8 @@ import responses
 
 from jirio.adf import text_to_adf
 from jirio.client import JiraClient
-from jirio.exporter import flatten, resolve_fields, write_csv, write_json
+from jirio.exporter import csv_columns, flatten, write_csv, write_json
+from jirio.fieldspec import Column, plan_fields
 from jirio.importer import build_fields, import_rows, load_rows
 
 BASE = "https://acme.atlassian.net/rest/api/3"
@@ -31,18 +32,6 @@ ISSUES = [
 FIELDS = list(ISSUES[0]["fields"])
 
 
-def test_resolve_fields_accepts_names_and_ids():
-    known = [
-        {"id": "summary", "key": "summary", "name": "Summary"},
-        {"id": "customfield_10016", "key": "customfield_10016", "name": "Story Points"},
-    ]
-    assert resolve_fields(["Summary", "story points", "summary", "nope", " "], known) == [
-        "summary",
-        "customfield_10016",
-        "nope",
-    ]
-
-
 def test_flatten():
     f = ISSUES[0]["fields"]
     assert flatten(f["assignee"]) == "Sam"
@@ -57,7 +46,9 @@ def test_flatten():
 
 def test_json_round_trip_keeps_rich_text(tmp_path):
     path = tmp_path / "out.json"
-    write_json(path, ISSUES, site="https://acme.atlassian.net", jql="x", fields=FIELDS)
+    write_json(
+        path, ISSUES, site="https://acme.atlassian.net", jql="x", entries=FIELDS, request=FIELDS
+    )
     rows = load_rows(path)
     assert [r.source_key for r in rows] == ["SRC-1", "SRC-2"]
     first = rows[0]
@@ -69,7 +60,7 @@ def test_json_round_trip_keeps_rich_text(tmp_path):
 
 def test_csv_round_trip(tmp_path):
     path = tmp_path / "out.csv"
-    write_csv(path, ISSUES, FIELDS)
+    write_csv(path, ISSUES, [Column(f, f) for f in FIELDS])
     assert path.read_bytes().startswith(b"\xef\xbb\xbf")  # BOM for Excel
     rows = load_rows(path)
     first = rows[0]
@@ -82,7 +73,7 @@ def test_csv_round_trip(tmp_path):
 
 def test_build_fields_respects_carry_and_extra_label(tmp_path):
     path = tmp_path / "out.json"
-    write_json(path, ISSUES, site="s", jql="x", fields=FIELDS)
+    write_json(path, ISSUES, site="s", jql="x", entries=FIELDS, request=FIELDS)
     row = load_rows(path)[0]
 
     full = build_fields(
@@ -140,3 +131,28 @@ def test_import_maps_partial_failures_back_to_rows(tmp_path):
     assert results[52].created_key == "DST-52"
     assert sum(1 for r in results if r.created_key) == 51
     assert seen == [(50, 53), (53, 53)]
+
+
+def test_csv_headers_by_display_name_import_too(tmp_path):
+    path = tmp_path / "named.csv"
+    path.write_text("Key,Summary,Issue Type,Due date,Description\nS-1,Hello,Bug,2026-12-01,Text\n")
+    row = load_rows(path)[0]
+    assert (row.source_key, row.summary, row.issuetype, row.duedate) == (
+        "S-1",
+        "Hello",
+        "Bug",
+        "2026-12-01",
+    )
+    assert row.description == text_to_adf("Text")
+
+
+def test_csv_with_wildcard_adds_returned_fields(tmp_path):
+    plan = plan_fields(
+        ["Epic=parent.summary", "summary", "*all"],
+        [
+            {"id": "summary", "name": "Summary"},
+            {"id": "parent", "name": "Parent"},
+        ],
+    )
+    issues = [{"key": "A-1", "fields": {"summary": "s", "parent": {"key": "A-0"}, "zeta": 1}}]
+    assert [c.label for c in csv_columns(plan, issues)] == ["Epic", "summary", "parent", "zeta"]

@@ -1,4 +1,5 @@
-from jirio.exporter import field_token, resolve_fields
+from jirio.exporter import field_token
+from jirio.fieldspec import resolve_root
 
 KNOWN = [
     {"id": "summary", "key": "summary", "name": "Summary", "custom": False},
@@ -27,12 +28,13 @@ def test_field_token_prefers_readable_unambiguous_names():
 
 
 def test_resolve_prefers_ids_over_names():
-    assert resolve_fields(["status"], KNOWN) == ["status"]
+    assert resolve_root("status", KNOWN) == ("status", "")
+    assert resolve_root("Team", KNOWN)[0] is None
 
 
 def test_tokens_resolve_back_to_the_same_fields():
     tokens = [field_token(f, KNOWN) for f in KNOWN]
-    assert resolve_fields(tokens, KNOWN) == [f["id"] for f in KNOWN]
+    assert [resolve_root(t, KNOWN)[0] for t in tokens] == [f["id"] for f in KNOWN]
 
 
 def test_dialog_add_remove_and_order(qapp):
@@ -71,3 +73,23 @@ def _exercise(dialog, ID_ROLE):  # noqa: N803 (Qt constant)
     dialog.chosen.item(3).setSelected(True)
     dialog._remove()
     assert dialog.selected_tokens() == ["summary", "status", "Story Points"]
+
+
+def test_dialog_keeps_paths_and_labels(qapp):
+    from jirio.fieldpicker import FieldPickerDialog
+
+    known = [*KNOWN, {"id": "parent", "key": "parent", "name": "Parent", "custom": False}]
+    entries = ["summary", "Epic=parent.summary", "*navigable", "Nope"]
+    dialog = FieldPickerDialog(known, entries)
+    try:
+        assert dialog.selected_tokens() == entries
+        texts = [dialog.chosen.item(i).text() for i in range(dialog.chosen.count())]
+        assert "path into Parent" in texts[1]
+        assert "not on this Jira site" in texts[3]
+
+        dialog.custom.setText("Epic Type=parent.issuetype.name, status")
+        dialog._add_custom()
+        assert dialog.selected_tokens()[-2:] == ["Epic Type=parent.issuetype.name", "status"]
+    finally:
+        dialog.deleteLater()
+        qapp.processEvents()

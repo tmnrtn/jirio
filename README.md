@@ -47,9 +47,30 @@ python -m venv .venv
 If a field isn't on the target project's create screen Jira rejects that issue;
 the *Result* column shows why. Untick that field and import the failed rows again.
 
-CSV columns are field ids (`summary`, `customfield_10016`, …) with list values
-joined by `; `. The export *Fields* box accepts ids or display names
-(`Story Points`), or `*all`.
+### Field lists
+
+The export *Fields* box (and saved formats) take comma-separated entries:
+
+| Entry | Meaning |
+|---|---|
+| `summary`, `Story Points` | a field, by id or display name |
+| `parent.summary`, `fixVersions.name` | a path into a linked entity; lists map to every element |
+| `Epic Type=parent.issuetype.name` | the same, with the CSV column named `Epic Type` |
+| `*all`, `*navigable`, `-description` | Jira's own syntax, passed through |
+
+Only the root of a path is requested, since Jira returns the whole linked
+object. A field the site doesn't have, or a display name shared by two
+fields, is left out with a note in the log instead of failing the export.
+Paths and labels only shape CSV columns: JSON always holds the raw fields.
+
+A first run comes with a **Release** format (CSV): summary, type, status,
+created, parent, fix versions, `Epic=parent.summary`,
+`Epic Type=parent.issuetype.name`, Story Points, then the narrative fields
+Description, Story, Acceptance Criteria - Story, Technical Analysis, Steps to
+reproduce/or scenario, Expected, Actual.
+
+CSV columns are headed by the entry as typed (or its label), with list values
+joined by `; `. On import, headers match loosely (`Issue Type` = `issuetype`).
 
 ## Development
 

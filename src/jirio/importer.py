@@ -83,7 +83,19 @@ def load_rows(path: Path) -> list[ImportRow]:
         issues = doc["issues"] if isinstance(doc, dict) else doc
         return [row_from_fields(i.get("key", ""), i.get("fields", {})) for i in issues]
     with open(path, newline="", encoding="utf-8-sig") as f:
-        return [row_from_fields(r.get("key", ""), r) for r in csv.DictReader(f)]
+        rows = [_normalise_headers(r) for r in csv.DictReader(f)]
+    return [row_from_fields(r.get("key", ""), r) for r in rows]
+
+
+def _normalise_headers(row: dict) -> dict:
+    """Match CSV headers loosely ("Issue Type", "Due date", "Description") so
+    columns labelled by display name import as well as ones named by id.
+    The first column wins if two normalise to the same name."""
+    out: dict = {}
+    for header, value in row.items():
+        if header is not None:
+            out.setdefault(header.replace(" ", "").lower(), value)
+    return out
 
 
 def build_fields(

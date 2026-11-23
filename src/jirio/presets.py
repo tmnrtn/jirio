@@ -18,6 +18,31 @@ class ExportPreset:
     format: str = "json"
 
 
+# Release notes: epic grouping, sizing and the narrative text. Mirrors the
+# "Release" preset of the LINQPad JiraClient, plus Epic Type. Fields a site
+# doesn't have are left out of the export with a note, not an error.
+RELEASE_FIELDS = [
+    "summary",
+    "issuetype",
+    "status",
+    "created",
+    "parent",
+    "fixVersions",
+    "Epic=parent.summary",
+    "Epic Type=parent.issuetype.name",
+    "Story Points",
+    "Description",
+    "Story",
+    "Acceptance Criteria - Story",
+    "Technical Analysis",
+    "Steps to reproduce/or scenario",
+    "Expected",
+    "Actual",
+]
+
+DEFAULT_PRESETS = {"Release": ExportPreset(RELEASE_FIELDS, "csv")}
+
+
 def load_presets(raw: str | None) -> dict[str, ExportPreset]:
     """Parse stored presets, skipping anything malformed rather than failing."""
     try:

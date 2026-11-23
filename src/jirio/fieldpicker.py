@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QGridLayout,
+    QHBoxLayout,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -16,10 +17,12 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from .exporter import field_token, resolve_fields
+from .exporter import field_token
+from .fieldspec import is_passthrough, resolve_root, split_entry
 
 ALL_FIELDS = {"id": "*all", "name": "All fields", "custom": False}
-ID_ROLE = Qt.ItemDataRole.UserRole
+ID_ROLE = Qt.ItemDataRole.UserRole  # a plain field: its id
+ENTRY_ROLE = Qt.ItemDataRole.UserRole + 1  # anything else: the entry as typed
 
 
 def describe(field: dict) -> str:
@@ -51,6 +54,17 @@ class FieldPickerDialog(QDialog):
         self.chosen.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.chosen.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
         self.chosen.itemDoubleClicked.connect(lambda _: self._remove())
+        self.custom = QLineEdit(placeholderText="Path or labelled entry, e.g. Epic=parent.summary")
+        self.custom.setToolTip(
+            "parent.summary reads a field of the linked parent issue; fixVersions.name every "
+            "version's name.\nPrefix Label= to name the CSV column."
+        )
+        self.custom.returnPressed.connect(self._add_custom)
+        add_custom = QPushButton("Add")
+        add_custom.clicked.connect(self._add_custom)
+        custom_row = QHBoxLayout()
+        custom_row.addWidget(self.custom)
+        custom_row.addWidget(add_custom)
 
         buttons = QVBoxLayout()
         for label, slot in (
@@ -71,6 +85,7 @@ class FieldPickerDialog(QDialog):
         grid.addWidget(self.available, 2, 0)
         grid.addLayout(buttons, 2, 1)
         grid.addWidget(self.chosen, 1, 2, 2, 1)
+        grid.addLayout(custom_row, 3, 2)
 
         ok_cancel = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
@@ -81,19 +96,51 @@ class FieldPickerDialog(QDialog):
         layout.addLayout(grid)
         layout.addWidget(ok_cancel)
 
-        for field_id in resolve_fields(current, self.known):
-            self._append_chosen(field_id)
+        for entry in current:
+            self._append_entry(entry)
         self._refresh_available()
 
     def _chosen_ids(self) -> list[str]:
-        return [self.chosen.item(i).data(ID_ROLE) for i in range(self.chosen.count())]
+        ids = (self.chosen.item(i).data(ID_ROLE) for i in range(self.chosen.count()))
+        return [i for i in ids if i]
+
+    def _append_entry(self, entry: str) -> None:
+        """A plain field by id or name becomes that field; a path, labelled
+        entry, passthrough (*all, -field) or unknown name is kept as typed."""
+        entry = entry.strip()
+        label, token = split_entry(entry)
+        if not token:
+            return
+        plain = not label and "." not in token and not is_passthrough(token)
+        if plain or token == "*all":
+            field_id, _ = resolve_root(token, [ALL_FIELDS, *self.known])
+            if field_id:
+                if field_id not in self._chosen_ids():
+                    self._append_chosen(field_id)
+                return
+        note = "" if is_passthrough(token) else self._entry_note(token)
+        item = QListWidgetItem(f"{entry}   ({note})" if note else entry)
+        item.setData(ENTRY_ROLE, entry)
+        self.chosen.addItem(item)
+
+    def _entry_note(self, token: str) -> str:
+        root = token.split(".")[0].strip()
+        field_id, why = resolve_root(root, self.known)
+        if not field_id:
+            return why
+        field = self.by_id[field_id]
+        return f"path into {field.get('name') or field_id}" if "." in token else field_id
 
     def _append_chosen(self, field_id: str) -> None:
-        field = self.by_id.get(field_id)
-        text = describe(field) if field else f"{field_id}   (not found on this site)"
-        item = QListWidgetItem(text)
+        item = QListWidgetItem(describe(self.by_id[field_id]))
         item.setData(ID_ROLE, field_id)
         self.chosen.addItem(item)
+
+    def _add_custom(self) -> None:
+        for entry in self.custom.text().split(","):
+            self._append_entry(entry)
+        self.custom.clear()
+        self._refresh_available()
 
     def _refresh_available(self) -> None:
         needle = self.filter.text().strip().lower()
@@ -129,9 +176,12 @@ class FieldPickerDialog(QDialog):
             self.chosen.item(target).setSelected(True)
 
     def selected_tokens(self) -> list[str]:
-        """The chosen fields as written in the Fields box."""
+        """The chosen entries as written in the Fields box."""
         tokens = []
-        for field_id in self._chosen_ids():
-            field = self.by_id.get(field_id)
-            tokens.append(field_token(field, self.known) if field else field_id)
+        for i in range(self.chosen.count()):
+            item = self.chosen.item(i)
+            field_id = item.data(ID_ROLE)
+            tokens.append(
+                field_token(self.by_id[field_id], self.known) if field_id else item.data(ENTRY_ROLE)
+            )
         return tokens
