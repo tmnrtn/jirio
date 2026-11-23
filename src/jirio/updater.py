@@ -39,6 +39,13 @@ Progress = Callable[[int, int], None]
 CONTEXT_FIELDS = ["project", "issuetype", "status", "labels"]
 
 
+# In editmeta, but an edit can't change them
+NOT_EDITABLE = {
+    "issuetype": "an edit can't change the issue type; it needs a move",
+    "project": "an edit can't move an issue to another project",
+}
+
+
 class Skip(Exception):
     """A value that can't be applied; the rest of the row still is."""
 
@@ -103,6 +110,19 @@ def _parse_datetime(text: str) -> datetime:
         text = f"{text[:-2]}:{text[-2:]}"
     parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
     return parsed if parsed.tzinfo else parsed.astimezone()  # naive = local time
+
+
+def _adf_key(node: Any) -> Any:
+    """ADF for comparison: Jira stamps some nodes with a fresh localId each
+    time, which isn't content."""
+    if isinstance(node, dict):
+        out = {k: _adf_key(v) for k, v in node.items() if k != "localId"}
+        if out.get("attrs") == {}:
+            del out["attrs"]
+        return out
+    if isinstance(node, list):
+        return [_adf_key(v) for v in node]
+    return node
 
 
 def field_kind(field_id: str, schema: dict) -> str:
@@ -176,8 +196,12 @@ def convert(
         new = flatten(value).strip()
         return None if new == (current or "").strip() else new
     if kind == "richtext":
-        new = value if is_adf(value) else text_to_adf(flatten(value))
-        # compared as text: a CSV can't hold formatting, so equal text is no change
+        if is_adf(value):
+            # JSON carries the formatting, so a formatting-only edit is a change
+            return None if _adf_key(value) == _adf_key(current) else value
+        new = text_to_adf(flatten(value))
+        # a CSV can't hold formatting, so equal text is no change (and the
+        # issue's formatting survives a round trip)
         return None if adf_to_text(new) == adf_to_text(current) else new
     if kind == "number":
         try:
@@ -258,6 +282,8 @@ def map_columns(
             ignored.append(f"{header} ({why})")
         elif field_id == "status" and not include_status:
             continue
+        elif field_id in NOT_EDITABLE:
+            ignored.append(f"{header} ({NOT_EDITABLE[field_id]})")
         elif any(c.field_id == field_id for c in columns):
             ignored.append(f"{header} (same field as an earlier column)")
         else:

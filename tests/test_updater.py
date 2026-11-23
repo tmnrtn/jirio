@@ -342,3 +342,34 @@ def test_apply_edits_then_transitions_and_keeps_going():
     assert plans[0].done and not plans[0].error
     assert not plans[1].done and "too long" in plans[1].error
     assert not plans[2].done
+
+
+BOLD = {
+    "type": "doc",
+    "version": 1,
+    "content": [
+        {
+            "type": "paragraph",
+            "content": [{"type": "text", "text": "Bold", "marks": [{"type": "strong"}]}],
+        }
+    ],
+}
+
+
+def test_json_rich_text_compares_formatting():
+    plain = text_to_adf("Bold")
+    # from JSON (ADF), a formatting-only difference is a change...
+    assert convert("richtext", "description", BOLD, plain, {}, no_users) == BOLD
+    assert convert("richtext", "description", BOLD, BOLD, {}, no_users) is None
+    # ...but not Jira's per-fetch localIds
+    with_ids = json.loads(json.dumps(BOLD))
+    with_ids["content"][0]["attrs"] = {"localId": "abc-123"}
+    assert convert("richtext", "description", BOLD, with_ids, {}, no_users) is None
+    # from CSV (plain text) formatting can't be expressed, so equal text is no change
+    assert convert("richtext", "description", "Bold", BOLD, {}, no_users) is None
+
+
+def test_issue_type_column_is_reported_once():
+    columns, ignored = map_columns(["issuetype", "summary"], [*KNOWN, {"id": "issuetype"}], True)
+    assert [c.field_id for c in columns] == ["summary"]
+    assert ignored == ["issuetype (an edit can't change the issue type; it needs a move)"]

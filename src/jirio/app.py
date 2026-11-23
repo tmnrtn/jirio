@@ -307,7 +307,9 @@ class MainWindow(QMainWindow):
         )
         if not path:
             return
-        requested = [f for f in self.fields.text().split(",") if f.strip()] or DEFAULT_FIELDS
+        requested = [
+            f.strip() for f in self.fields.text().split(",") if f.strip()
+        ] or DEFAULT_FIELDS
 
         def job(progress):
             plan = plan_fields(requested, client.fields())

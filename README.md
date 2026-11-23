@@ -64,7 +64,7 @@ plus any values it can't apply and why.
 | Field type | Cell value |
 |---|---|
 | Text, number, date, date-time | as is (`2026-12-01`, `2026-12-01T09:30`, naive times are local) |
-| Rich text (description, environment, paragraph custom fields) | plain text, compared as text, so an unchanged CSV round trip keeps the formatting |
+| Rich text (description, environment, paragraph custom fields) | from CSV: plain text, compared as text, so an unchanged round trip keeps the formatting. From JSON: the full rich text, so formatting-only edits count as changes |
 | Select list, multi-select, priority, resolution | by name, any case; checked against the allowed values |
 | Labels, multi-value text | `a; b` |
 | Components, fix/affects versions | by name; must already exist |
