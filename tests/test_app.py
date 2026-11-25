@@ -8,7 +8,7 @@ def test_main_window_builds(qapp, tmp_path):
 
     window = MainWindow()
     try:
-        assert window.tabs.count() == 2
+        assert window.tabs.count() == 3
         assert "summary" in window.fields.text()
         # a first run seeds the built-in Release format, and it persists
         assert window.presets["Release"].format == "csv"

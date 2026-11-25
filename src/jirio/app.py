@@ -8,8 +8,9 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QSettings, Qt, QThread, QUrl, Signal
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QDesktopServices, QPalette
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QCheckBox,
     QComboBox,
@@ -19,6 +20,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QInputDialog,
+    QLabel,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
@@ -32,6 +34,7 @@ from PySide6.QtWidgets import (
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
+    QTextBrowser,
     QVBoxLayout,
     QWidget,
 )
@@ -41,6 +44,7 @@ from .client import JiraClient, JiraError, normalise_site
 from .exporter import DEFAULT_FIELDS, csv_columns, fetch_issues, write_csv, write_json
 from .fieldpicker import FieldPickerDialog
 from .fieldspec import plan_fields
+from .history import CONTEXT_LINES, Change, changes_html, fetch_history
 from .importer import IMPORTABLE_FIELDS, ImportResult, ImportRow, columns_in, import_rows, load_rows
 from .presets import DEFAULT_PRESETS, ExportPreset, dump_presets, load_presets
 from .updater import UpdatePlan, apply_updates, prepare_updates
@@ -77,7 +81,9 @@ class MainWindow(QMainWindow):
         self.settings = QSettings("jirio", "jirio")
         self.worker: Worker | None = None
         self.rows: list[ImportRow] = []
+        self.created_keys: dict[int, str] = {}  # import table row -> issue it created
         self.known_fields: dict[str, list[dict]] = {}  # per site, fetched on demand
+        self.history: list[Change] = []  # the loaded issue's changes, oldest first
         if self.settings.contains("presets"):
             self.presets = load_presets(self.settings.value("presets", ""))
         else:  # first run: start with the built-in formats (deletable like any other)
@@ -91,6 +97,8 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget()
         self.tabs.addTab(self._export_tab(), "Export")
         self.tabs.addTab(self._import_tab(), "Import")
+        self.history_tab = self._history_tab()
+        self.tabs.addTab(self.history_tab, "History")
 
         self.log = QPlainTextEdit(readOnly=True)
         self.log.setMaximumBlockCount(2000)
@@ -361,6 +369,8 @@ class MainWindow(QMainWindow):
         )
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table.setToolTip("Double-click a row to see that issue's change history")
+        self.table.cellDoubleClicked.connect(lambda row, _col: self.open_row_history(row))
         layout.addWidget(self.table)
 
         form = QFormLayout()
@@ -433,6 +443,7 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "jirio", f"Couldn't read {path}:\n{e}")
             return
         self.import_path.setText(path)
+        self.created_keys = {}
         self.table.setRowCount(len(self.rows))
         for i, row in enumerate(self.rows):
             cells = [
@@ -480,6 +491,7 @@ class MainWindow(QMainWindow):
             text = result.created_key or f"failed: {result.error}"
             self.table.setItem(i, 5, QTableWidgetItem(text))
             if result.created_key:
+                self.created_keys[i] = result.created_key
                 ok += 1
             else:
                 self._log(f"{result.row.source_key or f'row {i + 1}'}: {result.error}")
@@ -555,6 +567,158 @@ class MainWindow(QMainWindow):
                 self._log(f"{plan.key}: {plan.error}")
         self._log(f"Updated {updated} issues")
 
+    # --- history ----------------------------------------------------------
+
+    def _history_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        top = QHBoxLayout()
+        self.history_key = QLineEdit(placeholderText="Issue key, e.g. ABC-123")
+        self.history_key.setMaximumWidth(220)
+        self.history_key.returnPressed.connect(self.load_history)
+        self.history_btn = QPushButton("Load history")
+        self.history_btn.clicked.connect(self.load_history)
+        self.history_field = QComboBox()
+        self.history_field.setMinimumWidth(180)
+        self.history_field.setToolTip("Show the changes to one field only")
+        self.history_field.currentIndexChanged.connect(self._fill_history_table)
+        top.addWidget(QLabel("Issue"))
+        top.addWidget(self.history_key)
+        top.addWidget(self.history_btn)
+        top.addSpacing(16)
+        top.addWidget(QLabel("Field"))
+        top.addWidget(self.history_field)
+        top.addStretch()
+        layout.addLayout(top)
+        self.history_title = QLabel()
+        self.history_title.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        layout.addWidget(self.history_title)
+
+        self.history_table = QTableWidget(0, 4)
+        self.history_table.setHorizontalHeaderLabels(["When", "Who", "Field", "Change"])
+        header = self.history_table.horizontalHeader()
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        rows = self.history_table.verticalHeader()
+        rows.setVisible(False)
+        rows.setDefaultSectionSize(self.fontMetrics().height() + 8)
+        self.history_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.history_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.history_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.history_table.setWordWrap(False)
+        self.history_table.itemSelectionChanged.connect(self._show_diff)
+        self.history_table.setToolTip(
+            "Select a change to see its diff. Select several changes to one field "
+            "(Ctrl/Shift-click) to see the net change across them."
+        )
+
+        diff_pane = QWidget()
+        diff_layout = QVBoxLayout(diff_pane)
+        diff_layout.setContentsMargins(0, 0, 0, 0)
+        view_row = QHBoxLayout()
+        self.diff_split = QRadioButton("Side by side")
+        self.diff_unified = QRadioButton("Unified")
+        self.diff_split.setChecked(True)
+        self.diff_all = QCheckBox("Show unchanged lines")
+        for toggle in (self.diff_split, self.diff_all):
+            toggle.toggled.connect(self._show_diff)
+        view_row.addWidget(self.diff_split)
+        view_row.addWidget(self.diff_unified)
+        view_row.addWidget(self.diff_all)
+        view_row.addStretch()
+        diff_layout.addLayout(view_row)
+        self.diff_view = QTextBrowser()
+        self.diff_view.setOpenLinks(False)
+        diff_layout.addWidget(self.diff_view)
+
+        split = QSplitter(Qt.Orientation.Vertical)
+        split.addWidget(self.history_table)
+        split.addWidget(diff_pane)
+        split.setSizes([150, 400])
+        layout.addWidget(split)
+        self._show_diff()
+        return tab
+
+    def open_row_history(self, row: int) -> None:
+        """Show the history of the issue an import row created or updates. A
+        source key in create mode may belong to another site, so it isn't used."""
+        key = self.created_keys.get(row)
+        if not key and self.mode_update.isChecked() and row < len(self.rows):
+            key = self.rows[row].source_key
+        if not key:
+            self._log(f"Row {row + 1}: no issue yet (create it, or switch to update mode)")
+            return
+        self.history_key.setText(key)
+        self.tabs.setCurrentWidget(self.history_tab)
+        self.load_history()
+
+    def load_history(self) -> None:
+        key = self.history_key.text().strip().upper()
+        if not key:
+            return
+        client = self._client()
+        if not client:
+            return
+
+        def loaded(result) -> None:
+            issue, changes = result
+            self.history = changes
+            summary = (issue.get("fields") or {}).get("summary") or ""
+            self.history_title.setText(f"<b>{issue.get('key', key)}</b> {summary}")
+            fields = sorted({c.field for c in changes}, key=str.lower)
+            self.history_field.blockSignals(True)
+            self.history_field.clear()
+            self.history_field.addItem(f"All fields ({len(fields)})", "")
+            for name in fields:
+                self.history_field.addItem(name, name)
+            self.history_field.blockSignals(False)
+            self._fill_history_table()
+            self._log(f"{issue.get('key', key)}: {len(changes)} changes")
+
+        self._log(f"Reading the history of {key}")
+        self._run(lambda progress: fetch_history(client, key, progress), loaded)
+
+    def _fill_history_table(self) -> None:
+        field = self.history_field.currentData() or ""
+        shown = [(i, c) for i, c in enumerate(self.history) if not field or c.field == field]
+        table = self.history_table
+        table.blockSignals(True)
+        table.clearSelection()
+        table.setRowCount(len(shown))
+        for row, (index, change) in enumerate(reversed(shown)):  # newest first
+            summary = change.summary()
+            for col, text in enumerate([change.when_local, change.author, change.field, summary]):
+                item = QTableWidgetItem(text)
+                item.setData(Qt.ItemDataRole.UserRole, index)
+                table.setItem(row, col, item)
+            table.item(row, 3).setToolTip(summary)
+        table.resizeColumnsToContents()
+        table.blockSignals(False)
+        if shown:
+            table.selectRow(0)  # the latest change
+        else:
+            self._show_diff()
+
+    def _selected_changes(self) -> list[Change]:
+        rows = {index.row() for index in self.history_table.selectionModel().selectedRows()}
+        return [
+            self.history[self.history_table.item(r, 0).data(Qt.ItemDataRole.UserRole)]
+            for r in sorted(rows)
+        ]
+
+    def _show_diff(self) -> None:
+        if not self.history:
+            self.diff_view.setHtml("<p><i>Load an issue to see its change history.</i></p>")
+            return
+        dark = self.palette().color(QPalette.ColorRole.Base).lightness() < 128
+        self.diff_view.setHtml(
+            changes_html(
+                self._selected_changes(),
+                side_by_side=self.diff_split.isChecked(),
+                context=None if self.diff_all.isChecked() else CONTEXT_LINES,
+                dark=dark,
+            )
+        )
+
     # --- plumbing ---------------------------------------------------------
 
     def _run(self, job, on_success) -> None:
@@ -579,7 +743,7 @@ class MainWindow(QMainWindow):
         self.progress.setValue(done)
 
     def _set_busy(self, busy: bool) -> None:
-        for button in (self.test_btn, self.export_btn, self.import_btn):
+        for button in (self.test_btn, self.export_btn, self.import_btn, self.history_btn):
             button.setEnabled(not busy)
         self.progress.setVisible(busy)
         self.progress.setRange(0, 0)

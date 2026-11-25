@@ -142,6 +142,23 @@ class JiraClient:
         )
         return result.get("issues", []), list(result.get("issueErrors") or [])
 
+    def issue(self, key: str, fields: list[str]) -> dict:
+        return self._request("GET", f"issue/{key}", params={"fields": ",".join(fields)})
+
+    def changelog(self, key: str, page_size: int = 100) -> Iterator[dict]:
+        """Yield the issue's changelog a page at a time, oldest entries first.
+        Each page has values (history entries) and total."""
+        start = 0
+        while True:
+            page = self._request(
+                "GET", f"issue/{key}/changelog", params={"startAt": start, "maxResults": page_size}
+            )
+            yield page
+            values = page.get("values") or []
+            start += len(values)
+            if page.get("isLast", start >= (page.get("total") or 0)) or not values:
+                return
+
     def edit_issue(self, key: str, fields: dict) -> None:
         self._request("PUT", f"issue/{key}", json={"fields": fields})
 

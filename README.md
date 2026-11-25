@@ -23,6 +23,10 @@ email address and an [Atlassian API token](https://id.atlassian.com/manage-profi
   through their workflow. jirio first reads each issue and shows what would
   change, row by row, then asks before sending anything.
 
+- **History** shows an issue's change history: who changed which field, when,
+  and a diff of each change, side by side or unified, with the changed words
+  highlighted. Select several edits to one field to see the net change.
+
 The token is stored only if you tick *Remember token*, and then in the OS
 credential store (Windows Credential Manager, macOS Keychain, Secret Service
 on Linux), never in a settings file.
@@ -107,6 +111,27 @@ Rules:
 - Unknown and repeated keys are skipped, never created. One failed issue
   doesn't stop the rest.
 
+## Change history
+
+On the *History* tab, enter an issue key and *Load history*. Every change
+Jira recorded is listed newest first (*When*, *Who*, *Field*, *Change*), and
+the *Field* box narrows the list to one field. Select a change to see its diff:
+
+- **Side by side** (before left, after right) or **Unified** (`−` and `+`
+  lines), with line numbers. Within an edited line, only the words that
+  changed are highlighted.
+- Unchanged stretches are folded to three lines either side of each change;
+  tick *Show unchanged lines* to see the whole text.
+- **Select several rows** (Ctrl/Shift-click) to see each field's net change,
+  from before the earliest selected edit to after the latest. Pick one field
+  in *Field*, select all, and you see how it changed over the issue's life.
+- On the *Import* tab, **double-click a row** to open the history of the
+  issue it created or updated, to check exactly what changed.
+
+Values are as Jira records them in the changelog: rich text such as the
+description is wiki markup, and people and options are display names.
+Comments aren't part of the changelog, so their edits don't appear.
+
 ## Export field lists
 
 The export *Fields* box (and saved formats) take comma-separated entries:
@@ -155,4 +180,5 @@ Jira endpoints used: `GET /rest/api/3/myself`, `GET /rest/api/3/field`,
 `POST /rest/api/3/search/approximate-count`, `POST /rest/api/3/issue/bulk`,
 `POST /rest/api/3/issue/bulkfetch`, `PUT /rest/api/3/issue/{key}`,
 `GET /rest/api/3/issue/{key}/editmeta`, `GET|POST /rest/api/3/issue/{key}/transitions`,
-`GET /rest/api/3/user/search`.
+`GET /rest/api/3/user/search`, `GET /rest/api/3/issue/{key}`,
+`GET /rest/api/3/issue/{key}/changelog`.
