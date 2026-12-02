@@ -14,8 +14,8 @@ email address and an [Atlassian API token](https://id.atlassian.com/manage-profi
   format also carries over to another Jira site.
 - **Import** a jirio JSON or CSV file into a project: each row becomes a new
   issue, created in batches of 50. Preview the rows first, pick which fields to
-  copy, and optionally tag every created issue with a label so you can find
-  (or bulk-delete) them later.
+  copy (parent and custom fields included), and optionally tag every created
+  issue with a label so you can find (or bulk-delete) them later.
 
 - **Update** existing issues from the same files, matched on the `key`
   column: export, edit in Excel, re-import. Any column that names a field
@@ -63,7 +63,20 @@ python -m venv .venv
 | Priority, components | optional | by name; must exist in the target project |
 | Labels | optional | spaces become `_` (Jira labels can't contain spaces) |
 | Due date | optional | |
-| Status, assignee, reporter, created/updated, comments, attachments, links, custom fields | no | not settable on create, or tied to the source site's accounts |
+| Other fields | optional, per column | parent, fix versions, story points, rich-text and select custom fields: any column that names a field on the project's create screen for the row's issue type |
+| Comments, attachments, links | no | |
+
+*Other fields* lists every other column in the file. Values are converted the
+same way as in an update (see the table under *What gets updated*): parent by
+key, versions and options by name, rich text from JSON kept as is. Status,
+people (assignee, reporter) and dates start unticked, since they can't be set
+on create or refer to the source site.
+
+jirio reads the create screen once per issue type. A column no screen has is
+reported once in the log; a value that can't be applied to one issue (an
+unknown version, a field missing from that type's screen) is left off and
+shown under *not applied* in the *Result* column, and the issue is still
+created.
 
 If a field isn't on the target project's create screen Jira rejects that issue;
 the *Result* column shows why. Untick that field and import the failed rows again.
@@ -178,6 +191,7 @@ releasing.
 Jira endpoints used: `GET /rest/api/3/myself`, `GET /rest/api/3/field`,
 `POST /rest/api/3/search/jql` (token-paged search),
 `POST /rest/api/3/search/approximate-count`, `POST /rest/api/3/issue/bulk`,
+`GET /rest/api/3/issue/createmeta/{project}/issuetypes[/{id}]`,
 `POST /rest/api/3/issue/bulkfetch`, `PUT /rest/api/3/issue/{key}`,
 `GET /rest/api/3/issue/{key}/editmeta`, `GET|POST /rest/api/3/issue/{key}/transitions`,
 `GET /rest/api/3/user/search`, `GET /rest/api/3/issue/{key}`,

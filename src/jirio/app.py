@@ -45,7 +45,16 @@ from .exporter import DEFAULT_FIELDS, csv_columns, fetch_issues, write_csv, writ
 from .fieldpicker import FieldPickerDialog
 from .fieldspec import plan_fields
 from .history import CONTEXT_LINES, Change, changes_html, fetch_history
-from .importer import IMPORTABLE_FIELDS, ImportResult, ImportRow, columns_in, import_rows, load_rows
+from .importer import (
+    IMPORTABLE_FIELDS,
+    ImportResult,
+    ImportRow,
+    columns_in,
+    import_rows,
+    load_rows,
+    other_columns,
+    ticked_by_default,
+)
 from .presets import DEFAULT_PRESETS, ExportPreset, dump_presets, load_presets
 from .updater import UpdatePlan, apply_updates, prepare_updates
 
@@ -398,11 +407,13 @@ class MainWindow(QMainWindow):
         form.addRow("Mode", mode_row)
         form.addRow("Project", self.project)
         form.addRow("Copy fields", carry_row)
-        self.update_columns = QListWidget()
-        self.update_columns.setFlow(QListWidget.Flow.LeftToRight)
-        self.update_columns.setWrapping(True)
-        self.update_columns.setMaximumHeight(72)
-        self.update_columns.setToolTip(
+        self.other_fields = self._column_list(
+            "Other columns from the file. Each ticked one that names a field on the "
+            "project's create screen is copied: parent, fix versions, custom fields…\n"
+            "Status, people and dates are unticked by default."
+        )
+        form.addRow("Other fields", self.other_fields)
+        self.update_columns = self._column_list(
             "Columns from the file. Each one that names an editable field updates it; "
             "blank cells leave the field alone.\nstatus moves the issue through its workflow."
         )
@@ -418,8 +429,36 @@ class MainWindow(QMainWindow):
         update = self.mode_update.isChecked()
         self.project.setEnabled(not update)
         self.import_form.setRowVisible(self.carry_row, not update)
+        self.import_form.setRowVisible(self.other_fields, not update)
         self.import_form.setRowVisible(self.update_columns, update)
         self.import_btn.setText("Preview updates…" if update else "Create issues")
+
+    @staticmethod
+    def _column_list(tooltip: str) -> QListWidget:
+        columns = QListWidget()
+        columns.setFlow(QListWidget.Flow.LeftToRight)
+        columns.setWrapping(True)
+        columns.setMaximumHeight(72)
+        columns.setToolTip(tooltip)
+        return columns
+
+    @staticmethod
+    def _checked(columns: QListWidget) -> list[str]:
+        return [
+            item.data(Qt.ItemDataRole.UserRole)
+            for item in (columns.item(i) for i in range(columns.count()))
+            if item.checkState() == Qt.CheckState.Checked
+        ]
+
+    def _fill_other_fields(self) -> None:
+        self.other_fields.clear()
+        for header in other_columns(self.rows):
+            item = QListWidgetItem(header)
+            item.setData(Qt.ItemDataRole.UserRole, header)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            ticked = ticked_by_default(header)
+            item.setCheckState(Qt.CheckState.Checked if ticked else Qt.CheckState.Unchecked)
+            self.other_fields.addItem(item)
 
     def _fill_update_columns(self) -> None:
         self.update_columns.clear()
@@ -457,6 +496,7 @@ class MainWindow(QMainWindow):
             for col, text in enumerate(cells):
                 self.table.setItem(i, col, QTableWidgetItem(text))
         self._fill_update_columns()
+        self._fill_other_fields()
         self._log(f"Loaded {len(self.rows)} issues from {path}")
 
     def run_import(self) -> None:
@@ -479,23 +519,41 @@ class MainWindow(QMainWindow):
         if answer != QMessageBox.StandardButton.Yes:
             return
         carry, extra, rows = self._carried(IMPORTABLE_FIELDS), self._extra_labels(), self.rows
+        other, ignored = self._checked(self.other_fields), []
         self._log(f"Importing {len(rows)} issues into {project}")
+
+        def done(results: list[ImportResult]) -> None:
+            if ignored:
+                self._log("Columns not used: " + "; ".join(ignored))
+            self._show_import_results(results)
+
         self._run(
-            lambda progress: import_rows(client, rows, project, carry, extra, progress),
-            self._show_import_results,
+            lambda progress: import_rows(
+                client, rows, project, carry, extra, progress, other, ignored
+            ),
+            done,
         )
 
     def _show_import_results(self, results: list[ImportResult]) -> None:
         ok = 0
+        partial = 0
         for i, result in enumerate(results):
-            text = result.created_key or f"failed: {result.error}"
-            self.table.setItem(i, 5, QTableWidgetItem(text))
+            self._set_result(i, result.describe())
+            if result.notes:
+                partial += 1
+                self._log(
+                    f"{result.created_key or f'row {i + 1}'}: not applied: "
+                    + "; ".join(result.notes)
+                )
             if result.created_key:
                 self.created_keys[i] = result.created_key
                 ok += 1
             else:
                 self._log(f"{result.row.source_key or f'row {i + 1}'}: {result.error}")
-        self._log(f"Created {ok} of {len(results)} issues")
+        self._log(
+            f"Created {ok} of {len(results)} issues"
+            + (f" ({partial} with values not applied)" if partial else "")
+        )
 
     def _carried(self, names: list[str]) -> list[str]:
         return [n for n in names if self.carry[n].isChecked()]
@@ -509,11 +567,7 @@ class MainWindow(QMainWindow):
         client = self._client()
         if not client:
             return
-        headers = [
-            item.data(Qt.ItemDataRole.UserRole)
-            for item in (self.update_columns.item(i) for i in range(self.update_columns.count()))
-            if item.checkState() == Qt.CheckState.Checked
-        ]
+        headers = self._checked(self.update_columns)
         rows, extra = self.rows, self._extra_labels()
 
         def confirm(result) -> None:

@@ -166,6 +166,31 @@ class JiraClient:
         """The fields this issue's edit screen allows, with schema and allowed values."""
         return self._request("GET", f"issue/{key}/editmeta").get("fields", {})
 
+    def _paged_list(self, path: str, keys: tuple[str, ...], page_size: int = 50) -> list[dict]:
+        """Every item of a startAt-paged list, whichever key (of keys) holds it."""
+        items: list[dict] = []
+        while True:
+            page = self._request(
+                "GET", path, params={"startAt": len(items), "maxResults": page_size}
+            )
+            chunk = next((page[k] for k in keys if isinstance(page.get(k), list)), [])
+            items += chunk
+            total = page.get("total")
+            if not chunk or (len(items) >= total if total is not None else len(chunk) < page_size):
+                return items
+
+    def create_issue_types(self, project: str) -> list[dict]:
+        """The issue types that can be created in a project (id and name)."""
+        return self._paged_list(f"issue/createmeta/{project}/issuetypes", ("issueTypes", "values"))
+
+    def create_fields(self, project: str, issuetype_id: str) -> dict:
+        """The fields on a project's create screen for one issue type, by field id,
+        with schema and allowed values (the same shape as editmeta)."""
+        items = self._paged_list(
+            f"issue/createmeta/{project}/issuetypes/{issuetype_id}", ("fields", "values")
+        )
+        return {f.get("fieldId") or f.get("key"): f for f in items}
+
     def transitions(self, key: str) -> list[dict]:
         return self._request("GET", f"issue/{key}/transitions").get("transitions", [])
 
