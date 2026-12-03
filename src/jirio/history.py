@@ -15,11 +15,16 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
+from .adf import expand_adf_macros
 from .client import JiraClient
 
 CHANGELOG_PAGE_SIZE = 100
 CONTEXT_LINES = 3  # unchanged lines kept around each change when folding
 SHORT_VALUE = 60  # values longer than this, or multi-line, are summarised in lists
+# Comparing two lines word by word costs about len(old) x len(new): a few
+# tenths of a second at this length, minutes at 30,000 characters. Longer
+# changed lines are shown whole, as a removed line and an added one.
+WORD_DIFF_MAX = 5000
 
 
 @dataclass
@@ -77,11 +82,12 @@ def format_time(stamp: str) -> str:
 
 
 def _value(item: dict, side: str) -> str:
-    """The readable value: fromString/toString, falling back to the raw id."""
+    """The readable value: fromString/toString, falling back to the raw id.
+    Rich content Jira kept as ADF JSON (tables, panels) becomes text."""
     text = item.get(f"{side}String")
     if text is None:
         text = item.get(side)
-    return "" if text is None else str(text).replace("\r\n", "\n")
+    return "" if text is None else expand_adf_macros(str(text).replace("\r\n", "\n"))
 
 
 def parse_changelog(histories: list[dict]) -> list[Change]:
@@ -201,7 +207,10 @@ def _words(old: str, new: str, colors: dict) -> tuple[str, str]:
 def _similar(a: str, b: str) -> bool:
     """Whether two lines are versions of one another (worth a word diff) rather
     than unrelated text that happens to sit at the same place."""
-    return difflib.SequenceMatcher(None, a, b, autojunk=False).ratio() >= 0.4
+    if max(len(a), len(b)) > WORD_DIFF_MAX:
+        return False
+    matcher = difflib.SequenceMatcher(None, a, b, autojunk=False)
+    return matcher.quick_ratio() >= 0.4 and matcher.ratio() >= 0.4
 
 
 def diff_rows(old: str, new: str, context: int | None, colors: dict) -> list[_Row]:

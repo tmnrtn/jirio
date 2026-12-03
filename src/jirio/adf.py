@@ -8,6 +8,8 @@ untouched, so formatting survives a JSON round trip but not a CSV one.
 
 from __future__ import annotations
 
+import json
+import re
 from typing import Any
 
 _BLOCK_NODES = {
@@ -35,7 +37,9 @@ def adf_to_text(node: Any) -> str:
     if isinstance(node, str):
         return node
     lines: list[str] = []
-    _walk(node, lines, [""])
+    current = [""]
+    _walk(node, lines, current)
+    _flush(lines, current)  # an inline node on its own, such as a status
     text = "\n".join(lines)
     return "\n".join(line.rstrip() for line in text.split("\n")).strip()
 
@@ -48,7 +52,12 @@ def _walk(node: dict, lines: list[str], current: list[str]) -> None:
     if kind == "hardBreak":
         _flush(lines, current)
         return
-    if kind in ("mention", "emoji"):
+    if kind == "tableRow":
+        _flush(lines, current)
+        cells = [_cell_text(c) for c in node.get("content") or [] if isinstance(c, dict)]
+        lines.append(" | ".join(cells))
+        return
+    if kind in ("mention", "emoji", "status"):
         current[0] += node.get("attrs", {}).get("text", "")
         return
     if kind == "inlineCard":
@@ -70,10 +79,60 @@ def _walk(node: dict, lines: list[str], current: list[str]) -> None:
         _flush(lines, current)
 
 
+def _cell_text(cell: dict) -> str:
+    """A table cell on one line: its paragraphs and line breaks joined with
+    commas (or a space after a colon or other punctuation)."""
+    lines: list[str] = []
+    current = [""]
+    for child in cell.get("content") or []:
+        if isinstance(child, dict):
+            _walk(child, lines, current)
+    _flush(lines, current)
+    text = ""
+    for line in (line.strip() for line in lines):
+        if line:
+            text += line if not text else (" " if text[-1] in ":;,.!?" else ", ") + line
+    return text
+
+
 def _flush(lines: list[str], current: list[str]) -> None:
     if current[0].strip(" |"):
         lines.append(current[0].rstrip(" |"))
     current[0] = ""
+
+
+# Jira's changelog holds rich text as wiki markup. What wiki markup can't say
+# (tables with cell ids, panels, layouts...) it embeds as ADF JSON in a macro:
+# {adf:display=block}{"type":"table",...}{adf}
+_ADF_MACRO = re.compile(r"\{adf(?::([^}]*))?\}\s*")
+_ADF_END = re.compile(r"\s*\{adf\}")
+
+
+def expand_adf_macros(text: str) -> str:
+    """Replace each {adf}...{adf} macro in wiki markup with its readable text.
+    Macros that don't parse are left as they are."""
+    if "{adf" not in text:
+        return text
+    out, pos = [], 0
+    decoder = json.JSONDecoder()
+    for start in _ADF_MACRO.finditer(text):
+        if start.start() < pos:
+            continue  # inside a macro already replaced
+        try:
+            node, json_end = decoder.raw_decode(text, start.end())
+        except ValueError:
+            continue
+        end = _ADF_END.match(text, json_end)
+        if not end:
+            continue
+        nodes = node if isinstance(node, list) else [node]
+        readable = "\n".join(adf_to_text(n) for n in nodes if isinstance(n, dict))
+        if "display=inline" in (start.group(1) or ""):
+            readable = " ".join(readable.split("\n"))
+        out += [text[pos : start.start()], readable]
+        pos = end.end()
+    out.append(text[pos:])
+    return "".join(out)
 
 
 def text_to_adf(text: str | None) -> dict | None:

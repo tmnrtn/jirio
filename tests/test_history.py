@@ -1,3 +1,5 @@
+import json
+
 import responses
 
 from jirio.client import JiraClient
@@ -111,6 +113,41 @@ def test_edited_line_highlights_only_the_changed_words():
 def test_unrelated_lines_are_a_delete_and_an_insert_not_a_word_soup():
     rows = diff_rows("alpha beta", "completely different", 3, LIGHT)
     assert [r.kind for r in rows] == ["delete", "insert"]
+
+
+def _adf_table(local_id, *cells):
+    """A one-row table as the changelog holds it: ADF JSON in a wiki macro."""
+    row = {
+        "type": "tableRow",
+        "attrs": {"localId": local_id},
+        "content": [
+            {
+                "type": "tableCell",
+                "attrs": {"localId": f"{local_id}{n}"},
+                "content": [{"type": "paragraph", "content": [{"type": "text", "text": text}]}],
+            }
+            for n, text in enumerate(cells)
+        ],
+    }
+    return "{adf:display=block}\n" + json.dumps({"type": "table", "content": [row]}) + "\n{adf}"
+
+
+def test_changelog_adf_macros_are_read_as_text():
+    def change(old, new):
+        stamp = "2026-11-01T09:00:00.000+0000"
+        return parse_changelog([entry("1", stamp, "Ann", item("AC", old, new))])[0]
+
+    edited = change(_adf_table("1", "a"), _adf_table("2", "a", "b"))
+    assert (edited.old, edited.new) == ("a", "a | b")
+    ids_only = change(_adf_table("1", "a", "b"), _adf_table("2", "a", "b"))
+    assert "No difference" in diff_html(ids_only.old, ids_only.new)
+
+
+def test_very_long_lines_skip_the_word_diff():
+    old = " ".join(f"w{i}" for i in range(3000))  # ~17,000 characters
+    rows = diff_rows(old, old + " more", 3, LIGHT)
+    assert [r.kind for r in rows] == ["delete", "insert"]
+    assert "<span" not in rows[0].old + rows[1].new
 
 
 def test_long_unchanged_runs_fold():

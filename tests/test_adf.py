@@ -1,4 +1,6 @@
-from jirio.adf import adf_to_text, text_to_adf
+import json
+
+from jirio.adf import adf_to_text, expand_adf_macros, text_to_adf
 
 DOC = {
     "type": "doc",
@@ -42,6 +44,52 @@ def test_adf_to_text():
 def test_adf_to_text_handles_empty():
     assert adf_to_text(None) == ""
     assert adf_to_text("plain") == "plain"
+
+
+def _row(kind, *cells, local_id=None):
+    attrs = {"localId": local_id} if local_id else {}
+    return {
+        "type": "tableRow",
+        "attrs": attrs,
+        "content": [{"type": kind, "attrs": attrs, "content": c} for c in cells],
+    }
+
+
+def _p(*parts):
+    content = []
+    for part in parts:
+        content += [{"type": "hardBreak"}] if content else []
+        content.append({"type": "text", "text": part})
+    return {"type": "paragraph", "content": content}
+
+
+TABLE = {
+    "type": "table",
+    "content": [
+        _row("tableHeader", [_p("Name")], [_p("Options")]),
+        _row("tableCell", [_p("Area")], [_p("Pick one of:"), _p("19", "20")], local_id="ab12"),
+        _row("tableCell", [_p("Note")], []),
+    ],
+}
+
+
+def test_tables_render_a_row_per_line():
+    assert adf_to_text(TABLE) == "Name | Options\nArea | Pick one of: 19, 20\nNote |"
+
+
+def test_adf_macros_in_wiki_markup_become_text():
+    raw = json.dumps(TABLE)
+    wiki = f"Then I see:\n\n{{adf:display=block}}\n{raw}\n{{adf}}\n\nDone"
+    assert expand_adf_macros(wiki) == (
+        "Then I see:\n\nName | Options\nArea | Pick one of: 19, 20\nNote |\n\nDone"
+    )
+    inline = '{adf:display=inline}{"type":"status","attrs":{"text":"DONE"}}{adf} ok'
+    assert expand_adf_macros(inline) == "DONE ok"
+
+
+def test_adf_macros_that_dont_parse_are_left_alone():
+    for text in ("no macros", "{adf:display=block}not json{adf}", '{adf}{"type":"text"} no end'):
+        assert expand_adf_macros(text) == text
 
 
 def test_text_to_adf_round_trips():
