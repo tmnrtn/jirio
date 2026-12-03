@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "jirio"
-version = "0.5.0"
+version = "0.5.1"
 description = "Desktop app to export and import Jira Cloud issues with an API token"
 readme = "README.md"
 requires-python = ">=3.10"
