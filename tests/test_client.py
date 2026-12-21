@@ -58,8 +58,9 @@ def test_retries_after_rate_limit():
 @responses.activate
 def test_auth_failure_is_explained():
     responses.get(f"{BASE}/myself", status=401)
+    jira = client()
     with pytest.raises(JiraError, match="API token"):
-        client().myself()
+        jira.myself()
 
 
 @responses.activate
@@ -69,8 +70,9 @@ def test_error_messages_are_surfaced():
         status=400,
         json={"errorMessages": ["The value 'NOPE' does not exist for the field 'project'."]},
     )
+    issues = client().search("project = NOPE", ["summary"])  # a generator: nothing sent yet
     with pytest.raises(JiraError, match="NOPE"):
-        list(client().search("project = NOPE", ["summary"]))
+        list(issues)
 
 
 @responses.activate
@@ -96,5 +98,6 @@ def test_bulk_create_reads_errors_from_a_400():
 
 
 def test_bulk_create_rejects_oversized_batches():
+    jira, batch = client(), [{}] * 51
     with pytest.raises(ValueError):
-        client().bulk_create([{}] * 51)
+        jira.bulk_create(batch)

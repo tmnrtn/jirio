@@ -243,32 +243,50 @@ def diff_rows(old: str, new: str, context: int | None, colors: dict) -> list[_Ro
     opcodes = difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes()
     for n, (tag, i1, i2, j1, j2) in enumerate(opcodes):
         if tag == "equal":
-            count = i2 - i1
-            keep = range(count)
-            if context is not None:
-                head = 0 if n == 0 else context  # context after the previous change
-                tail = 0 if n == len(opcodes) - 1 else context  # and before the next
-                if count > head + tail + 1:  # folding hides at least two lines
-                    keep = [*range(head), *range(count - tail, count)]
-            for k in range(count):
-                if k in keep:
-                    text = html.escape(a[i1 + k])
-                    rows.append(_Row("equal", i1 + k + 1, text, j1 + k + 1, text))
-                elif k == 0 or k - 1 in keep:
-                    rows.append(_Row("fold", folded=count - len(keep)))
+            first, last = n == 0, n == len(opcodes) - 1
+            rows.extend(_equal_rows(a, i1, i2, j1, context, first, last))
+        else:
+            rows.extend(_changed_rows(a[i1:i2], b[j1:j2], i1, j1, colors))
+    return rows
+
+
+def _equal_rows(
+    a: list[str], i1: int, i2: int, j1: int, context: int | None, first: bool, last: bool
+) -> list[_Row]:
+    """An unchanged run, folded down to its context when it's long."""
+    rows: list[_Row] = []
+    count = i2 - i1
+    keep = range(count)
+    if context is not None:
+        head = 0 if first else context  # context after the previous change
+        tail = 0 if last else context  # and before the next
+        if count > head + tail + 1:  # folding hides at least two lines
+            keep = [*range(head), *range(count - tail, count)]
+    for k in range(count):
+        if k in keep:
+            text = html.escape(a[i1 + k])
+            rows.append(_Row("equal", i1 + k + 1, text, j1 + k + 1, text))
+        elif k == 0 or k - 1 in keep:
+            rows.append(_Row("fold", folded=count - len(keep)))
+    return rows
+
+
+def _changed_rows(
+    old_block: list[str], new_block: list[str], i1: int, j1: int, colors: dict
+) -> list[_Row]:
+    """A changed run, pairing lines that are versions of one another."""
+    rows: list[_Row] = []
+    for k in range(max(len(old_block), len(new_block))):
+        o = old_block[k] if k < len(old_block) else None
+        w = new_block[k] if k < len(new_block) else None
+        if o is not None and w is not None and _similar(o, w):
+            left, right = _words(o, w, colors)
+            rows.append(_Row("replace", i1 + k + 1, left, j1 + k + 1, right))
             continue
-        old_block, new_block = a[i1:i2], b[j1:j2]
-        for k in range(max(len(old_block), len(new_block))):
-            o = old_block[k] if k < len(old_block) else None
-            w = new_block[k] if k < len(new_block) else None
-            if o is not None and w is not None and _similar(o, w):
-                left, right = _words(o, w, colors)
-                rows.append(_Row("replace", i1 + k + 1, left, j1 + k + 1, right))
-                continue
-            if o is not None:
-                rows.append(_Row("delete", i1 + k + 1, html.escape(o)))
-            if w is not None:
-                rows.append(_Row("insert", new_no=j1 + k + 1, new=html.escape(w)))
+        if o is not None:
+            rows.append(_Row("delete", i1 + k + 1, html.escape(o)))
+        if w is not None:
+            rows.append(_Row("insert", new_no=j1 + k + 1, new=html.escape(w)))
     return rows
 
 
@@ -306,40 +324,44 @@ def diff_html(
         f'style="font-family:monospace;border-color:{colors["rule"]}">'
     ]
     for row in rows:
-        if row.kind == "fold":
-            span = 4 if side_by_side else 3
-            label = f"⋯ {row.folded} unchanged line{'s' if row.folded != 1 else ''}"
-            out.append(
-                f'<tr><td colspan="{span}" align="center" style="color:{colors["gutter"]};'
-                f'background-color:{colors["fold"]}">{label}</td></tr>'
-            )
-            continue
-        old_bg = colors["del_line"] if row.kind in ("delete", "replace") else None
-        new_bg = colors["ins_line"] if row.kind in ("insert", "replace") else None
-        if side_by_side:
-            # an insert leaves the old side blank and a delete the new side
-            out.append(
-                f"<tr>{_gutter(row.old_no, colors, old_bg)}{_cell(row.old, old_bg, '50%')}"
-                f"{_gutter(row.new_no, colors, new_bg)}{_cell(row.new, new_bg, '50%')}</tr>"
-            )
-            continue
-        if row.kind == "equal":
-            out.append(
-                f"<tr>{_gutter(row.old_no, colors, None)}{_gutter(row.new_no, colors, None)}"
-                f"{_cell('  ' + row.old, None, '100%')}</tr>"
-            )
-            continue
-        if row.kind in ("delete", "replace"):
-            out.append(
-                f"<tr>{_gutter(row.old_no, colors, old_bg)}{_gutter(None, colors, old_bg)}"
-                f"{_cell('− ' + row.old, old_bg, '100%')}</tr>"
-            )
-        if row.kind in ("insert", "replace"):
-            out.append(
-                f"<tr>{_gutter(None, colors, new_bg)}{_gutter(row.new_no, colors, new_bg)}"
-                f"{_cell('+ ' + row.new, new_bg, '100%')}</tr>"
-            )
+        out.append(_row_html(row, side_by_side, colors))
     out.append("</table>")
+    return "".join(out)
+
+
+def _row_html(row: _Row, side_by_side: bool, colors: dict) -> str:
+    """The table row(s) for one diff row."""
+    if row.kind == "fold":
+        span = 4 if side_by_side else 3
+        label = f"⋯ {row.folded} unchanged line{'s' if row.folded != 1 else ''}"
+        return (
+            f'<tr><td colspan="{span}" align="center" style="color:{colors["gutter"]};'
+            f'background-color:{colors["fold"]}">{label}</td></tr>'
+        )
+    old_bg = colors["del_line"] if row.kind in ("delete", "replace") else None
+    new_bg = colors["ins_line"] if row.kind in ("insert", "replace") else None
+    if side_by_side:
+        # an insert leaves the old side blank and a delete the new side
+        return (
+            f"<tr>{_gutter(row.old_no, colors, old_bg)}{_cell(row.old, old_bg, '50%')}"
+            f"{_gutter(row.new_no, colors, new_bg)}{_cell(row.new, new_bg, '50%')}</tr>"
+        )
+    if row.kind == "equal":
+        return (
+            f"<tr>{_gutter(row.old_no, colors, None)}{_gutter(row.new_no, colors, None)}"
+            f"{_cell('  ' + row.old, None, '100%')}</tr>"
+        )
+    out = []
+    if row.kind in ("delete", "replace"):
+        out.append(
+            f"<tr>{_gutter(row.old_no, colors, old_bg)}{_gutter(None, colors, old_bg)}"
+            f"{_cell('− ' + row.old, old_bg, '100%')}</tr>"
+        )
+    if row.kind in ("insert", "replace"):
+        out.append(
+            f"<tr>{_gutter(None, colors, new_bg)}{_gutter(row.new_no, colors, new_bg)}"
+            f"{_cell('+ ' + row.new, new_bg, '100%')}</tr>"
+        )
     return "".join(out)
 
 

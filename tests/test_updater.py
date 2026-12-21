@@ -235,14 +235,17 @@ def test_plan_row_status_transitions():
     current = {"status": {"name": "To Do"}}
     plan = _plan({"status": "done"}, current, transitions=TRANSITIONS)
     assert plan.transition == ("31", "Done")
-    assert plan.has_changes and plan.describe() == "status → Done"
+    assert plan.has_changes
+    assert plan.describe() == "status → Done"
 
     plan = _plan({"status": "Closed"}, current, transitions=TRANSITIONS)
-    assert plan.transition is None and not plan.has_changes
+    assert plan.transition is None
+    assert not plan.has_changes
     assert plan.notes == ["status (no transition from To Do to Closed)"]
 
     plan = _plan({"status": "to do"}, current, transitions=[])
-    assert plan.transition is None and not plan.notes  # already there
+    assert plan.transition is None  # already there
+    assert not plan.notes
 
 
 @responses.activate
@@ -308,9 +311,12 @@ def test_prepare_updates(tmp_path):
     assert ignored == ["Epic (not a field, so can't be written back)", "Created (not editable)"]
 
     a1, a2, b1, missing, dup, nokey = plans
-    assert a1.fields == {"summary": "Renamed"} and a1.transition == ("31", "Done")
-    assert not a2.has_changes and a2.describe() == "no change"
-    assert b1.notes == ["Summary (not on the edit screen)"] and not b1.has_changes
+    assert a1.fields == {"summary": "Renamed"}
+    assert a1.transition == ("31", "Done")
+    assert not a2.has_changes
+    assert a2.describe() == "no change"
+    assert b1.notes == ["Summary (not on the edit screen)"]
+    assert not b1.has_changes
     assert "not found" in missing.error
     assert dup.error == "key appears earlier in the file"
     assert nokey.error == "no key"
@@ -339,8 +345,10 @@ def test_apply_edits_then_transitions_and_keeps_going():
         ("PUT", "/issue/A-2"),  # failed edit: no transition attempted
     ]
     assert json.loads(responses.calls[1].request.body) == {"transition": {"id": "31"}}
-    assert plans[0].done and not plans[0].error
-    assert not plans[1].done and "too long" in plans[1].error
+    assert plans[0].done
+    assert not plans[0].error
+    assert not plans[1].done
+    assert "too long" in plans[1].error
     assert not plans[2].done
 
 
@@ -414,7 +422,8 @@ def test_apply_retries_without_the_fields_jira_rejects():
     apply_updates(client(), [plan])
 
     assert json.loads(responses.calls[1].request.body) == {"fields": {"summary": "New"}}
-    assert plan.done and not plan.error
+    assert plan.done
+    assert not plan.error
     assert plan.notes == ["customfield_1 (Jira: Operation value must be an Atlassian Document)"]
     assert plan.describe() == (
         "changed: summary; not applied: customfield_1 (Jira: Operation value must be an "
@@ -429,4 +438,6 @@ def test_apply_does_not_retry_when_every_field_is_rejected():
     plan = UpdatePlan(ImportRow("A-1", "x"), "A-1", fields={"summary": "New"})
     responses.put(f"{BASE}/issue/A-1", status=400, json={"errors": {"summary": "too long"}})
     apply_updates(client(), [plan])
-    assert len(responses.calls) == 1 and not plan.done and "too long" in plan.error
+    assert len(responses.calls) == 1
+    assert not plan.done
+    assert "too long" in plan.error

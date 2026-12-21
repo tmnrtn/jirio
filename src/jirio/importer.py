@@ -227,24 +227,12 @@ def plan_other_fields(
     """Convert each row's values for the chosen extra columns into create
     payloads, using the project's create screen for the row's issue type."""
     # updater imports this module, so import it here
-    from .updater import Skip, UserLookup, _blank, convert, field_kind
+    from .updater import UserLookup
 
     carry = list(carry)
     plan = OtherFieldsPlan([{} for _ in rows], [[] for _ in rows], [])
     known = client.fields() if headers else []
-    columns: list[tuple[str, str]] = []
-    for header in headers:
-        field_id, why = resolve_root(header.strip(), known)
-        if not field_id:
-            if why == "not on this Jira site":
-                why = "not a field"
-            plan.ignored.append(f"{header} ({why})")
-        elif field_id in CORE_FIELDS:
-            plan.ignored.append(f"{header} (set through Copy fields)")
-        elif any(f == field_id for _, f in columns):
-            plan.ignored.append(f"{header} (same field as an earlier column)")
-        else:
-            columns.append((header, field_id))
+    columns = _map_other_columns(headers, known, plan.ignored)
     if not columns:
         return plan
 
@@ -274,23 +262,60 @@ def plan_other_fields(
         if screen is None:
             plan.notes[i].append(f"no issue type '{type_name}' in {project_key}")
             continue
-        for header, field_id in columns:
-            value = row.values.get(header)
-            if _blank(value):
-                continue
-            meta = screen.get(field_id)
-            if meta is None:
-                plan.notes[i].append(f"{header} (not on the {type_name} create screen)")
-                continue
-            kind = field_kind(field_id, meta.get("schema") or {})
-            try:
-                payload = convert(kind, field_id, value, None, meta, users)
-            except Skip as e:
-                plan.notes[i].append(f"{header} ({e})")
-                continue
-            if payload is not None:
-                plan.fields[i][field_id] = payload
+        _convert_other_values(row, type_name, screen, columns, users, plan.fields[i], plan.notes[i])
     return plan
+
+
+def _map_other_columns(
+    headers: Iterable[str], known: list[dict], ignored: list[str]
+) -> list[tuple[str, str]]:
+    """(header, field id) for the columns that name a further field; the rest
+    are appended to `ignored`, with why."""
+    columns: list[tuple[str, str]] = []
+    for header in headers:
+        field_id, why = resolve_root(header.strip(), known)
+        if not field_id:
+            if why == "not on this Jira site":
+                why = "not a field"
+            ignored.append(f"{header} ({why})")
+        elif field_id in CORE_FIELDS:
+            ignored.append(f"{header} (set through Copy fields)")
+        elif any(f == field_id for _, f in columns):
+            ignored.append(f"{header} (same field as an earlier column)")
+        else:
+            columns.append((header, field_id))
+    return columns
+
+
+def _convert_other_values(
+    row: ImportRow,
+    type_name: str,
+    screen: dict,
+    columns: list[tuple[str, str]],
+    users: Callable[[Any], str],
+    fields: dict,
+    notes: list[str],
+) -> None:
+    """Convert one row's values for the further columns into `fields`, noting
+    the ones that can't be applied."""
+    from .updater import Skip, _blank, convert, field_kind
+
+    for header, field_id in columns:
+        value = row.values.get(header)
+        if _blank(value):
+            continue
+        meta = screen.get(field_id)
+        if meta is None:
+            notes.append(f"{header} (not on the {type_name} create screen)")
+            continue
+        kind = field_kind(field_id, meta.get("schema") or {})
+        try:
+            payload = convert(kind, field_id, value, None, meta, users)
+        except Skip as e:
+            notes.append(f"{header} ({e})")
+            continue
+        if payload is not None:
+            fields[field_id] = payload
 
 
 def _error_text(error: dict) -> str:
@@ -333,18 +358,23 @@ def import_rows(
                 build_fields(rows[i], project_key, carry, extra_labels, other.fields[i])
                 for i in todo
             ]
-            created, errors = client.bulk_create(payloads)
-            failed = {e["failedElementNumber"]: _error_text(e) for e in errors}
-            # Jira lists created issues in request order, skipping failures
-            created_iter = iter(created)
-            for n, i in enumerate(todo):
-                if n in failed:
-                    results[i].error = failed[n]
-                else:
-                    issue = next(created_iter, None)
-                    results[i].created_key = issue["key"] if issue else ""
-                    if not issue:
-                        results[i].error = "not reported by Jira"
+            _create_batch(client, payloads, [results[i] for i in todo])
         if progress:
             progress(batch[-1] + 1, len(rows))
     return results
+
+
+def _create_batch(client: JiraClient, payloads: list[dict], results: list[ImportResult]) -> None:
+    """Create one batch of issues, recording each one's key or error."""
+    created, errors = client.bulk_create(payloads)
+    failed = {e["failedElementNumber"]: _error_text(e) for e in errors}
+    # Jira lists created issues in request order, skipping failures
+    created_iter = iter(created)
+    for n, result in enumerate(results):
+        if n in failed:
+            result.error = failed[n]
+        else:
+            issue = next(created_iter, None)
+            result.created_key = issue["key"] if issue else ""
+            if not issue:
+                result.error = "not reported by Jira"

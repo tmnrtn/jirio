@@ -51,7 +51,9 @@ def test_dialog_add_remove_and_order(qapp):
 def _exercise(dialog, ID_ROLE):  # noqa: N803 (Qt constant)
     assert dialog.selected_tokens() == ["summary", "Story Points", "bogus"]
     available = {dialog.available.item(i).data(ID_ROLE) for i in range(dialog.available.count())}
-    assert "summary" not in available and "status" in available and "*all" in available
+    assert "summary" not in available
+    assert "status" in available
+    assert "*all" in available
 
     dialog.filter.setText("status")
     assert {dialog.available.item(i).data(ID_ROLE) for i in range(dialog.available.count())} == {
