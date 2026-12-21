@@ -201,6 +201,11 @@ joined by `; `. On import, headers match loosely (`Issue Type` = `issuetype`).
 Tests mock the Jira API with `responses`; the GUI smoke test runs headless
 (`QT_QPA_PLATFORM=offscreen`). CI runs both on every push and PR.
 
+**SonarQube:** every push to main is analysed, with test coverage, on the
+self-hosted server (`sq.tmnrtn.com`, project `tmnrtn_jirio`) by
+`.github/workflows/sonarqube.yml`. It runs `scripts/sonar.sh`, which you can
+also run locally: `op run --env-file sonar.env -- scripts/sonar.sh`.
+
 **Releases:** bump the version in `pyproject.toml` and `src/jirio/__init__.py`,
 then push a `v*` tag. `.github/workflows/build.yml` builds on Windows, macOS and
 Linux with PyInstaller. On Windows it compiles the installer from

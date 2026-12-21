@@ -10,3 +10,6 @@ dist/
 # exports often contain work data; keep them out of the repo
 *.jirio.json
 *.jirio.csv
+.coverage
+coverage.xml
+.scannerwork/
