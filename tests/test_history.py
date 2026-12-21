@@ -212,7 +212,7 @@ def test_history_tab(qapp, tmp_path):
         table = window.history_table
         assert table.rowCount() == 4
         # newest first, and the newest is selected and shown
-        assert table.item(0, 2).text() == "description"
+        assert table.item(0, 0).text() == "Description"  # as Jira labels it
         assert "Line one!" in window.diff_view.toPlainText()
 
         window.history_field.setCurrentIndex(1)
@@ -243,12 +243,12 @@ def test_import_row_opens_its_history(qapp, tmp_path, monkeypatch):
     QSettings.setDefaultFormat(QSettings.Format.IniFormat)
     QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, str(tmp_path))
 
-    from jirio.app import MainWindow
+    from jirio.app import HISTORY, MainWindow
     from jirio.importer import ImportResult, ImportRow
 
     window = MainWindow()
     loaded = []
-    monkeypatch.setattr(window, "load_history", lambda: loaded.append(window.history_key.text()))
+    monkeypatch.setattr(window, "load_history", lambda: loaded.append(window.history_input.text()))
     try:
         window.rows = [ImportRow("OLD-1", "a"), ImportRow("OLD-2", "b")]
         window.table.setRowCount(2)
@@ -261,7 +261,7 @@ def test_import_row_opens_its_history(qapp, tmp_path, monkeypatch):
         )
         window.open_row_history(0)
         assert loaded == ["NEW-7"]
-        assert window.tabs.currentWidget() is window.history_tab
+        assert window.stack.currentIndex() == HISTORY
 
         window.mode_update.setChecked(True)
         window.open_row_history(1)  # update mode: the row's key is the issue

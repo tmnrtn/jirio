@@ -157,24 +157,46 @@ def _lines(text: str) -> list[str]:
 
 _TOKEN = re.compile(r"\s+|\w+|[^\w\s]")
 
+# The Failed and Done tints of the app's theme (theme.py), lines then words
 LIGHT = {
-    "del_line": "#ffebe9",
-    "del_word": "#ffb3ad",
-    "ins_line": "#e6ffec",
-    "ins_word": "#a6f0b8",
-    "gutter": "#8c959f",
-    "fold": "#f0f3f6",
-    "rule": "#d0d7de",
+    "del_line": "#FDECEA",
+    "del_word": "#F6C9C4",
+    "ins_line": "#E7F5EE",
+    "ins_word": "#BDE5CF",
+    "gutter": "#6B7480",
+    "fold": "#F1F3F6",
+    "rule": "#DFE2E7",
 }
 DARK = {
-    "del_line": "#4b1d1f",
-    "del_word": "#8e2f32",
-    "ins_line": "#17391f",
-    "ins_word": "#2b6b3a",
-    "gutter": "#7d8590",
-    "fold": "#262c36",
-    "rule": "#3d444d",
+    "del_line": "#43201D",
+    "del_word": "#7A2E28",
+    "ins_line": "#16352A",
+    "ins_word": "#24603F",
+    "gutter": "#9AA3B0",
+    "fold": "#272C34",
+    "rule": "#313740",
 }
+
+# Jira's changelog names most system fields by id ("assignee", "duedate");
+# show them as the field is labelled in Jira instead.
+FIELD_NAMES = {
+    "duedate": "Due date",
+    "issuetype": "Issue Type",
+    "timeestimate": "Remaining Estimate",
+    "timeoriginalestimate": "Original Estimate",
+    "timespent": "Time Spent",
+    "issueparentassociation": "Parent",
+    "resolutiondate": "Resolved",
+    "environment": "Environment",
+}
+
+
+def field_label(name: str) -> str:
+    """A changelog field name as people read it: 'assignee' -> 'Assignee'."""
+    known = FIELD_NAMES.get(name.lower())
+    if known:
+        return known
+    return name[:1].upper() + name[1:] if name.islower() else name
 
 
 @dataclass
@@ -346,7 +368,8 @@ def changes_html(
         added, removed = line_counts(old, new)
         stats = f"+{added} −{removed}" if added or removed else ""
         parts.append(
-            f"<h3>{html.escape(field)} <small style='font-weight:normal'>{stats}</small></h3>"
+            f"<h3>{html.escape(field_label(field))} "
+            f"<small style='font-weight:normal'>{stats}</small></h3>"
             f"<p><small>{who}</small></p>"
             + diff_html(old, new, side_by_side=side_by_side, context=context, dark=dark)
         )

@@ -5,11 +5,12 @@ email address and an [Atlassian API token](https://id.atlassian.com/manage-profi
 
 - **Export** the issues matching a JQL query to **JSON** (lossless; rich text
   kept as Atlassian Document Format) or **CSV** (opens in Excel; rich text
-  flattened to plain text). **Choose…** lists every field on your site,
-  system and custom, with its id and type. Filter it, pick fields and set
-  their order (that's the CSV column order).
+  flattened to plain text). jirio counts the matches as you type and shows
+  the first issue as it will be written. **Choose fields…** lists every field
+  on your site, system and custom, with its id and type. Filter it, pick
+  fields and set their order (that's the CSV column order).
 - **Saved formats** keep a named field list plus JSON/CSV choice, so a
-  regular export is one click. The JQL isn't saved, so one format works for
+  regular export is one click on its chip. The JQL isn't saved, so one format works for
   any query. Custom fields are saved by name when the name is unique, so a
   format also carries over to another Jira site.
 - **Import** a jirio JSON or CSV file into a project: each row becomes a new
@@ -23,11 +24,28 @@ email address and an [Atlassian API token](https://id.atlassian.com/manage-profi
   through their workflow. jirio first reads each issue and shows what would
   change, row by row, then asks before sending anything.
 
+
 - **History** shows an issue's change history: who changed which field, when,
   and a diff of each change, side by side or unified, with the changed words
   highlighted. Select several edits to one field to see the net change.
 
-The token is stored only if you tick *Remember token*, and then in the OS
+## The window
+
+jirio shares its look with confluio, its sister app for Confluence:
+the same colours, type, controls and layout, in light and dark.
+
+- **Connect** comes first, until a connection works. After that the
+  connection is a chip in the header: click it to change site or account.
+- **Export**, **Import** and **History** are the header's three tabs
+  (Ctrl+1, 2, 3).
+- Each of Export and Import has one main action, in a footer that says what
+  it will do (*Export 42 issues as CSV…*, *Update 3 issues…*). Ctrl+Enter
+  presses it. Creating and updating ask in the footer first; Escape backs out.
+- Results show on the row they belong to. Everything jirio does is also
+  written to **Activity** (Ctrl+L), whose button counts warnings and errors
+  you haven't seen.
+
+The token is stored only if you tick *Remember the token*, and then in the OS
 credential store (Windows Credential Manager, macOS Keychain, Secret Service
 on Linux), never in a settings file.
 
@@ -66,14 +84,14 @@ python -m venv .venv
 | Other fields | optional, per column | parent, fix versions, story points, rich-text and select custom fields: any column that names a field on the project's create screen for the row's issue type |
 | Comments, attachments, links | no | |
 
-*Other fields* lists every other column in the file. Values are converted the
+*Other columns in the file* lists every other column. Values are converted the
 same way as in an update (see the table under *What gets updated*): parent by
 key, versions and options by name, rich text from JSON kept as is. Status,
 people (assignee, reporter) and dates start unticked, since they can't be set
 on create or refer to the source site.
 
 jirio reads the create screen once per issue type. A column no screen has is
-reported once in the log; a value that can't be applied to one issue (an
+reported once in Activity; a value that can't be applied to one issue (an
 unknown version, a field missing from that type's screen) is left off and
 shown under *not applied* in the *Result* column, and the issue is still
 created.
@@ -83,7 +101,8 @@ the *Result* column shows why. Untick that field and import the failed rows agai
 
 ## What gets updated
 
-Tick the file's columns to use under *Update columns*. For each row, jirio
+Choose *Update the issues they came from*, tick the file's columns to use
+under *Columns to update*, then *Preview changes*. For each row, jirio
 compares every ticked column with the issue's current value and sends only real
 changes. Before anything is sent, the *Result* column shows *will change:
 Story Points, Assignee; status → Done*, *no change*, or *skip: not found*,
@@ -115,7 +134,7 @@ Rules:
 - **Not written back:** columns that aren't fields, such as labelled paths
   (`Epic=parent.summary`); read-only fields (created, updated); issue type
   (needs a move); and field types jirio doesn't handle yet (cascading
-  selects, Teams). These appear in the log or the *Result* column.
+  selects, Teams). These appear in Activity or the *Result* column.
 - **Rich text from JSON is checked before sending.** A lone node where Jira
   wants a list (`"content": {...}` instead of `[{...}]`) is repaired. Other
   structural errors skip that field, with the reason, rather than the issue.
@@ -126,15 +145,16 @@ Rules:
 
 ## Change history
 
-On the *History* tab, enter an issue key and *Load history*. Every change
-Jira recorded is listed newest first (*When*, *Who*, *Field*, *Change*), and
-the *Field* box narrows the list to one field. Select a change to see its diff:
+On the *History* tab, enter an issue key and *Show history*. Every change
+Jira recorded is listed newest first (*Field*, *Change*, *Who and when*), beside
+the diff, and the field box narrows the list to one field. Select a change to
+see its diff:
 
 - **Side by side** (before left, after right) or **Unified** (`−` and `+`
   lines), with line numbers. Within an edited line, only the words that
   changed are highlighted.
 - Unchanged stretches are folded to three lines either side of each change;
-  tick *Show unchanged lines* to see the whole text.
+  tick *Unchanged lines* to see the whole text.
 - **Select several rows** (Ctrl/Shift-click) to see each field's net change,
   from before the earliest selected edit to after the latest. Pick one field
   in *Field*, select all, and you see how it changed over the issue's life.
@@ -147,7 +167,8 @@ Comments aren't part of the changelog, so their edits don't appear.
 
 ## Export field lists
 
-The export *Fields* box (and saved formats) take comma-separated entries:
+The export's fields (and saved formats) are comma-separated entries. They
+show as chips in order; *Edit as text* shows the list to type into:
 
 | Entry | Meaning |
 |---|---|
@@ -158,7 +179,7 @@ The export *Fields* box (and saved formats) take comma-separated entries:
 
 Only the root of a path is requested, since Jira returns the whole linked
 object. A field the site doesn't have, or a display name shared by two
-fields, is left out with a note in the log instead of failing the export.
+fields, is left out with a note under the fields instead of failing the export.
 Paths and labels only shape CSV columns: JSON always holds the raw fields.
 
 A first run comes with a **Release** format (CSV): summary, type, status,
