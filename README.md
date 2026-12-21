@@ -222,3 +222,7 @@ Jira endpoints used: `GET /rest/api/3/myself`, `GET /rest/api/3/field`,
 `GET /rest/api/3/issue/{key}/editmeta`, `GET|POST /rest/api/3/issue/{key}/transitions`,
 `GET /rest/api/3/user/search`, `GET /rest/api/3/issue/{key}`,
 `GET /rest/api/3/issue/{key}/changelog`.
+
+## Licence
+
+[MIT](LICENSE).
