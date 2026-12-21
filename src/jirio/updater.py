@@ -190,88 +190,139 @@ class UserLookup:
         return self.cache[name.lower()]
 
 
+# Each converter takes (field_id, value, current, allowed, users) and returns
+# the payload for the field, or None when it already has this value.
+
+
+def _convert_text(field_id, value, current, allowed, users) -> Any:
+    new = flatten(value).strip()
+    return None if new == (current or "").strip() else new
+
+
+def _convert_richtext(field_id, value, current, allowed, users) -> Any:
+    if is_adf(value):
+        value = repair_adf(value)
+        problems = adf_problems(value)
+        if problems:  # Jira would reject the whole edit, not just this field
+            more = f" (and {len(problems) - 1} more)" if len(problems) > 1 else ""
+            raise Skip(f"invalid rich text: {problems[0]}{more}")
+        # JSON carries the formatting, so a formatting-only edit is a change
+        return None if _adf_key(value) == _adf_key(current) else value
+    new = text_to_adf(flatten(value))
+    # a CSV can't hold formatting, so equal text is no change (and the
+    # issue's formatting survives a round trip)
+    return None if adf_to_text(new) == adf_to_text(current) else new
+
+
+def _convert_number(field_id, value, current, allowed, users) -> Any:
+    try:
+        new = float(flatten(value))
+    except ValueError:
+        raise Skip(f"'{flatten(value)}' isn't a number") from None
+    return None if current is not None and float(current) == new else new
+
+
+def _convert_date(field_id, value, current, allowed, users) -> Any:
+    new = flatten(value).strip()[:10]
+    try:
+        date.fromisoformat(new)
+    except ValueError:
+        raise Skip(f"'{new}' isn't a date (YYYY-MM-DD)") from None
+    return None if (current or "")[:10] == new else new
+
+
+def _convert_datetime(field_id, value, current, allowed, users) -> Any:
+    try:
+        new = _parse_datetime(flatten(value))
+    except ValueError:
+        raise Skip(f"'{flatten(value)}' isn't a date and time") from None
+    if current and _parse_datetime(current) == new:
+        return None
+    return new.strftime("%Y-%m-%dT%H:%M:%S.000%z")
+
+
+def _convert_option(field_id, value, current, allowed, users) -> Any:
+    new = _canonical(flatten(value), allowed, "value", "option")
+    return None if flatten(current).lower() == new.lower() else {"value": new}
+
+
+def _convert_named(field_id, value, current, allowed, users) -> Any:
+    new = _canonical(flatten(value), allowed, "name", field_id)
+    return None if flatten(current).lower() == new.lower() else {"name": new}
+
+
+def _convert_options(field_id, value, current, allowed, users) -> Any:
+    new = [_canonical(flatten(v), allowed, "value", "option") for v in _items(value)]
+    same = {n.lower() for n in new} == {flatten(c).lower() for c in current or []}
+    return None if same else [{"value": n} for n in new]
+
+
+def _convert_named_list(field_id, value, current, allowed, users) -> Any:
+    what = "version" if "ersion" in field_id else "component"
+    new = [_canonical(flatten(v), allowed, "name", what) for v in _items(value)]
+    same = {n.lower() for n in new} == {flatten(c).lower() for c in current or []}
+    return None if same else [{"name": n} for n in new]
+
+
+def _convert_strings(field_id, value, current, allowed, users) -> Any:
+    new = [flatten(v) for v in _items(value)]
+    if field_id == "labels":
+        new = [label.replace(" ", "_") for label in new]  # labels can't hold spaces
+    return None if set(new) == set(current or []) else sorted(set(new))
+
+
+def _convert_user(field_id, value, current, allowed, users) -> Any:
+    new = users(value)
+    return None if (current or {}).get("accountId") == new else {"accountId": new}
+
+
+def _convert_users(field_id, value, current, allowed, users) -> Any:
+    new = [users(v) for v in _items(value)]
+    same = set(new) == {c.get("accountId") for c in current or []}
+    return None if same else [{"accountId": a} for a in new]
+
+
+def _convert_parent(field_id, value, current, allowed, users) -> Any:
+    new = flatten(value).strip().upper()
+    return None if flatten(current).upper() == new else {"key": new}
+
+
+def _convert_sprint(field_id, value, current, allowed, users) -> Any:
+    sprints = value if isinstance(value, list) else [value]
+    last = sprints[-1]  # JSON holds every sprint the issue was in; the last is current
+    sprint_id = last.get("id") if isinstance(last, dict) else flatten(last).strip()
+    if not str(sprint_id).isdigit():
+        raise Skip(f"give the sprint id, not '{sprint_id}'")
+    new = int(sprint_id)
+    return None if new in {s.get("id") for s in current or []} else new
+
+
+_CONVERTERS: dict[str, Callable[..., Any]] = {
+    "text": _convert_text,
+    "richtext": _convert_richtext,
+    "number": _convert_number,
+    "date": _convert_date,
+    "datetime": _convert_datetime,
+    "option": _convert_option,
+    "named": _convert_named,
+    "options": _convert_options,
+    "named_list": _convert_named_list,
+    "strings": _convert_strings,
+    "user": _convert_user,
+    "users": _convert_users,
+    "parent": _convert_parent,
+    "sprint": _convert_sprint,
+}
+
+
 def convert(
     kind: str, field_id: str, value: Any, current: Any, meta: dict, users: Callable[[Any], str]
 ) -> Any:
     """The payload for one field, or None when it already has this value."""
-    allowed = meta.get("allowedValues")
-
-    if kind == "text":
-        new = flatten(value).strip()
-        return None if new == (current or "").strip() else new
-    if kind == "richtext":
-        if is_adf(value):
-            value = repair_adf(value)
-            problems = adf_problems(value)
-            if problems:  # Jira would reject the whole edit, not just this field
-                more = f" (and {len(problems) - 1} more)" if len(problems) > 1 else ""
-                raise Skip(f"invalid rich text: {problems[0]}{more}")
-            # JSON carries the formatting, so a formatting-only edit is a change
-            return None if _adf_key(value) == _adf_key(current) else value
-        new = text_to_adf(flatten(value))
-        # a CSV can't hold formatting, so equal text is no change (and the
-        # issue's formatting survives a round trip)
-        return None if adf_to_text(new) == adf_to_text(current) else new
-    if kind == "number":
-        try:
-            new = float(flatten(value))
-        except ValueError:
-            raise Skip(f"'{flatten(value)}' isn't a number") from None
-        return None if current is not None and float(current) == new else new
-    if kind == "date":
-        new = flatten(value).strip()[:10]
-        try:
-            date.fromisoformat(new)
-        except ValueError:
-            raise Skip(f"'{new}' isn't a date (YYYY-MM-DD)") from None
-        return None if (current or "")[:10] == new else new
-    if kind == "datetime":
-        try:
-            new = _parse_datetime(flatten(value))
-        except ValueError:
-            raise Skip(f"'{flatten(value)}' isn't a date and time") from None
-        if current and _parse_datetime(current) == new:
-            return None
-        return new.strftime("%Y-%m-%dT%H:%M:%S.000%z")
-    if kind == "option":
-        new = _canonical(flatten(value), allowed, "value", "option")
-        return None if flatten(current).lower() == new.lower() else {"value": new}
-    if kind == "named":
-        new = _canonical(flatten(value), allowed, "name", field_id)
-        return None if flatten(current).lower() == new.lower() else {"name": new}
-    if kind == "options":
-        new = [_canonical(flatten(v), allowed, "value", "option") for v in _items(value)]
-        same = {n.lower() for n in new} == {flatten(c).lower() for c in current or []}
-        return None if same else [{"value": n} for n in new]
-    if kind == "named_list":
-        what = "version" if "ersion" in field_id else "component"
-        new = [_canonical(flatten(v), allowed, "name", what) for v in _items(value)]
-        same = {n.lower() for n in new} == {flatten(c).lower() for c in current or []}
-        return None if same else [{"name": n} for n in new]
-    if kind == "strings":
-        new = [flatten(v) for v in _items(value)]
-        if field_id == "labels":
-            new = [label.replace(" ", "_") for label in new]  # labels can't hold spaces
-        return None if set(new) == set(current or []) else sorted(set(new))
-    if kind == "user":
-        new = users(value)
-        return None if (current or {}).get("accountId") == new else {"accountId": new}
-    if kind == "users":
-        new = [users(v) for v in _items(value)]
-        same = set(new) == {c.get("accountId") for c in current or []}
-        return None if same else [{"accountId": a} for a in new]
-    if kind == "parent":
-        new = flatten(value).strip().upper()
-        return None if flatten(current).upper() == new else {"key": new}
-    if kind == "sprint":
-        sprints = value if isinstance(value, list) else [value]
-        last = sprints[-1]  # JSON holds every sprint the issue was in; the last is current
-        sprint_id = last.get("id") if isinstance(last, dict) else flatten(last).strip()
-        if not str(sprint_id).isdigit():
-            raise Skip(f"give the sprint id, not '{sprint_id}'")
-        new = int(sprint_id)
-        return None if new in {s.get("id") for s in current or []} else new
-    raise Skip("this field type can't be updated")
+    converter = _CONVERTERS.get(kind)
+    if converter is None:
+        raise Skip("this field type can't be updated")
+    return converter(field_id, value, current, meta.get("allowedValues"), users)
 
 
 # --- planning ----------------------------------------------------------------
@@ -334,17 +385,24 @@ def plan_row(
             plan.fields[column.field_id] = payload
             plan.names[column.field_id] = meta.get("name") or column.field_id
 
-    extra = [label.strip().replace(" ", "_") for label in extra_labels if label.strip()]
-    if extra:
-        if "labels" not in editable:
-            plan.notes.append("Add label (labels not on the edit screen)")
-        else:
-            now = set(current.get("labels") or [])
-            target = set(plan.fields.get("labels", now)) | set(extra)
-            if target != now:
-                plan.names.setdefault("labels", editable["labels"].get("name") or "labels")
-                plan.fields["labels"] = sorted(target)
+    _plan_extra_labels(plan, current, editable, extra_labels)
     return plan
+
+
+def _plan_extra_labels(
+    plan: UpdatePlan, current: dict, editable: dict, extra_labels: list[str]
+) -> None:
+    extra = [label.strip().replace(" ", "_") for label in extra_labels if label.strip()]
+    if not extra:
+        return
+    if "labels" not in editable:
+        plan.notes.append("Add label (labels not on the edit screen)")
+        return
+    now = set(current.get("labels") or [])
+    target = set(plan.fields.get("labels", now)) | set(extra)
+    if target != now:
+        plan.names.setdefault("labels", editable["labels"].get("name") or "labels")
+        plan.fields["labels"] = sorted(target)
 
 
 def _plan_transition(plan: UpdatePlan, target: str, current: dict, transitions) -> None:
@@ -370,20 +428,9 @@ def prepare_updates(
     include_status = any(h.strip().lower() == "status" for h in headers)
     columns, ignored = map_columns(headers, client.fields(), include_status)
 
-    keys: list[str] = []
-    for row in rows:
-        key = row.source_key.strip().upper()
-        if key and key not in keys:
-            keys.append(key)
-
+    keys = list(dict.fromkeys(k for row in rows if (k := row.source_key.strip().upper())))
     wanted = list(dict.fromkeys([*CONTEXT_FIELDS, *(c.field_id for c in columns)]))
-    current: dict[str, dict] = {}
-    for start in range(0, len(keys), BULK_FETCH_LIMIT):
-        issues, _ = client.bulk_fetch(keys[start : start + BULK_FETCH_LIMIT], wanted)
-        for issue in issues:
-            current[issue["key"].upper()] = issue.get("fields", {})
-        if progress:
-            progress(min(start + BULK_FETCH_LIMIT, len(keys)), len(keys))
+    current = _fetch_current(client, keys, wanted, progress)
 
     # The edit screen depends on project and issue type: ask once per pair.
     screens: dict[tuple[str, str], dict] = {}
@@ -394,30 +441,52 @@ def prepare_updates(
 
     # A column no screen can edit is reported once, not on every row.
     editable_anywhere = {f for meta in screens.values() for f in meta} | {"status"}
-    for column in list(columns):
-        if current and column.field_id not in editable_anywhere:
-            columns.remove(column)
-            ignored.append(f"{column.header} (not editable)")
+    if current:
+        not_editable = [c for c in columns if c.field_id not in editable_anywhere]
+        columns = [c for c in columns if c.field_id in editable_anywhere]
+        ignored.extend(f"{c.header} (not editable)" for c in not_editable)
 
     users = UserLookup(client)
     plans: list[UpdatePlan] = []
     seen: set[str] = set()
     for row in rows:
         key = row.source_key.strip().upper()
-        if not key:
-            plans.append(UpdatePlan(row, key, error="no key"))
-        elif key in seen:
-            plans.append(UpdatePlan(row, key, error="key appears earlier in the file"))
-        elif key not in current:
-            plans.append(UpdatePlan(row, key, error="not found on this site (or no permission)"))
-        else:
-            seen.add(key)
-            fields = current[key]
-            screen = screens[(flatten(fields.get("project")), flatten(fields.get("issuetype")))]
-            plans.append(
-                plan_row(row, key, fields, screen, columns, extra_labels, users, client.transitions)
-            )
+        error = _row_error(key, seen, current)
+        if error:
+            plans.append(UpdatePlan(row, key, error=error))
+            continue
+        seen.add(key)
+        fields = current[key]
+        screen = screens[(flatten(fields.get("project")), flatten(fields.get("issuetype")))]
+        plans.append(
+            plan_row(row, key, fields, screen, columns, extra_labels, users, client.transitions)
+        )
     return plans, ignored
+
+
+def _row_error(key: str, seen: set[str], current: dict[str, dict]) -> str:
+    """Why a row can't be planned at all, or "" when it can."""
+    if not key:
+        return "no key"
+    if key in seen:
+        return "key appears earlier in the file"
+    if key not in current:
+        return "not found on this site (or no permission)"
+    return ""
+
+
+def _fetch_current(
+    client: JiraClient, keys: list[str], wanted: list[str], progress: Progress | None
+) -> dict[str, dict]:
+    """Each issue's current fields, by key."""
+    current: dict[str, dict] = {}
+    for start in range(0, len(keys), BULK_FETCH_LIMIT):
+        issues, _ = client.bulk_fetch(keys[start : start + BULK_FETCH_LIMIT], wanted)
+        for issue in issues:
+            current[issue["key"].upper()] = issue.get("fields", {})
+        if progress:
+            progress(min(start + BULK_FETCH_LIMIT, len(keys)), len(keys))
+    return current
 
 
 def apply_updates(

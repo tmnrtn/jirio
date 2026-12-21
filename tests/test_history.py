@@ -107,7 +107,8 @@ def test_edited_line_highlights_only_the_changed_words():
     assert [r.kind for r in rows] == ["replace"]
     assert f'background-color:{LIGHT["del_word"]}">quick</span>' in rows[0].old
     assert f'background-color:{LIGHT["ins_word"]}">slow</span>' in rows[0].new
-    assert rows[0].old.startswith("the ") and "brown fox" in rows[0].new
+    assert rows[0].old.startswith("the ")
+    assert "brown fox" in rows[0].new
 
 
 def test_unrelated_lines_are_a_delete_and_an_insert_not_a_word_soup():
@@ -158,7 +159,8 @@ def test_long_unchanged_runs_fold():
     # 9 unchanged before the edit: 3 kept, 6 folded; 10 after: 3 kept, 7 folded
     assert kinds == ["fold"] + ["equal"] * 3 + ["replace"] + ["equal"] * 3 + ["fold"]
     assert (rows[0].folded, rows[-1].folded) == (6, 7)
-    assert rows[1].old_no == 7 and rows[-2].new_no == 13
+    assert rows[1].old_no == 7
+    assert rows[-2].new_no == 13
 
     assert "fold" not in {r.kind for r in diff_rows(old, new, None, LIGHT)}
 
@@ -171,9 +173,12 @@ def test_short_runs_are_not_folded():
 
 def test_html_escapes_and_marks_sides():
     side = diff_html("<b>old</b>", "<b>new</b>")
-    assert "&lt;b&gt;" in side and "<b>old" not in side
+    assert "&lt;b&gt;" in side
+    assert "<b>old" not in side
     unified = diff_html("keep\nold", "keep\nnew", side_by_side=False)
-    assert "− " in unified and "+ " in unified and "  keep" in unified
+    assert "− " in unified
+    assert "+ " in unified
+    assert "  keep" in unified
     assert "No difference" in diff_html("same", "same")
 
 
@@ -192,7 +197,8 @@ def test_net_change_merges_edits_to_one_field():
 
     page = changes_html(changes)
     assert page.count("<h3>") == 3  # status, description, assignee
-    assert "2 changes" in page and "Ann, Bob" in page
+    assert "2 changes" in page
+    assert "Ann, Bob" in page
 
 
 def test_history_tab(qapp, tmp_path):
@@ -219,7 +225,9 @@ def test_history_tab(qapp, tmp_path):
         assert table.rowCount() == 2
         table.selectAll()
         shown = window.diff_view.toPlainText()
-        assert "2 changes" in shown and "Line two" in shown and "Line one!" in shown
+        assert "2 changes" in shown
+        assert "Line two" in shown
+        assert "Line one!" in shown
 
         window.diff_unified.setChecked(True)
         assert "+ Line three" in window.diff_view.toPlainText()

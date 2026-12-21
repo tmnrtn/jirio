@@ -109,7 +109,8 @@ def test_other_fields_are_converted_for_the_create_screen(tmp_path):
         ],
     )
     headers = [h for h in other_columns(rows) if ticked_by_default(h)]
-    assert "status" not in headers and "parent" in headers
+    assert "status" not in headers
+    assert "parent" in headers
 
     ignored: list[str] = []
     client = JiraClient("acme", "e", "t", sleep=lambda _: None)
@@ -197,5 +198,7 @@ def test_create_fields_follows_pages():
 
 
 def test_default_ticks():
-    assert ticked_by_default("parent") and ticked_by_default("customfield_10044")
-    assert not ticked_by_default("Status") and not ticked_by_default("assignee")
+    assert ticked_by_default("parent")
+    assert ticked_by_default("customfield_10044")
+    assert not ticked_by_default("Status")
+    assert not ticked_by_default("assignee")

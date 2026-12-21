@@ -90,8 +90,11 @@ def _cell_text(cell: dict) -> str:
     _flush(lines, current)
     text = ""
     for line in (line.strip() for line in lines):
-        if line:
-            text += line if not text else (" " if text[-1] in ":;,.!?" else ", ") + line
+        if not line:
+            continue
+        if text:
+            text += " " if text[-1] in ":;,.!?" else ", "
+        text += line
     return text
 
 
@@ -200,6 +203,10 @@ def _check(node: Any, path: str, problems: list[str]) -> None:
     if not isinstance(content, list):
         problems.append(f"{path}: {kind} content must be a list")
         return
+    _check_children(content, kind, path, problems)
+
+
+def _check_children(content: list, kind: str, path: str, problems: list[str]) -> None:
     allowed = _CHILDREN.get(kind)
     for child in content:
         where = f"{path} > {child.get('type') if isinstance(child, dict) else '?'}"

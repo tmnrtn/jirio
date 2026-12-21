@@ -108,6 +108,8 @@ from .widgets import (
 
 TOKEN_URL = "https://id.atlassian.com/manage-profile/security/api-tokens"
 CONNECT, EXPORT, IMPORT, HISTORY = range(4)
+PRIMARY_SHORTCUT = "Ctrl+Enter"  # runs the page's main action
+OPEN_FILE = "Open file…"
 
 # The import's own field ids, as Jira labels them
 CARRY_NAMES = {
@@ -329,7 +331,7 @@ class MainWindow(QMainWindow):
         bindings = [
             ("Ctrl+O", self.choose_import_file),
             ("Ctrl+Return", self._primary_action),
-            ("Ctrl+Enter", self._primary_action),
+            (PRIMARY_SHORTCUT, self._primary_action),
             ("Ctrl+1", lambda: self._show_view(EXPORT)),
             ("Ctrl+2", lambda: self._show_view(IMPORT)),
             ("Ctrl+3", lambda: self._show_view(HISTORY)),
@@ -846,7 +848,7 @@ class MainWindow(QMainWindow):
         self.open_folder_btn.hide()
         row.addWidget(self.open_folder_btn)
         self.export_btn = button("Export…", "primary")
-        self.export_btn.setToolTip("Ctrl+Enter")
+        self.export_btn.setToolTip(PRIMARY_SHORTCUT)
         self.export_btn.clicked.connect(self.export)
         row.addWidget(self.export_btn)
         return bar
@@ -934,18 +936,7 @@ class MainWindow(QMainWindow):
         busy = self._busy()
 
         # the query's status line
-        if not jql:
-            status, role = "Enter a query, such as project = ABC ORDER BY key.", "muted"
-        elif self.connection != "connected":
-            status, role = "jirio counts the matches once it's connected.", "muted"
-        elif isinstance(n, int):
-            status = f"{_count(n, 'issue')} match" + ("es" if n == 1 else "")
-            status = "No issues match this query." if n == 0 else status
-            role = "warning" if n == 0 else "success"
-        elif self.jql_status.property("role") == "error":
-            status, role = self.jql_status.text(), "error"
-        else:
-            status, role = "Counting…", "muted"
+        status, role = self._query_status(jql, n)
         self.jql_status.setText(status)
         theme.set_prop(self.jql_status, "role", role)
         self.open_search_btn.setVisible(bool(jql) and bool(self._site()))
@@ -965,6 +956,20 @@ class MainWindow(QMainWindow):
         self.export_btn.setText(f"Export {issues}…" if isinstance(n, int) else "Export…")
         self.export_btn.setEnabled(bool(jql) and n != 0 and not busy)
 
+    def _query_status(self, jql: str, n) -> tuple[str, str]:
+        """The query's status line and its role."""
+        if not jql:
+            return "Enter a query, such as project = ABC ORDER BY key.", "muted"
+        if self.connection != "connected":
+            return "jirio counts the matches once it's connected.", "muted"
+        if isinstance(n, int):
+            if n == 0:
+                return "No issues match this query.", "warning"
+            return f"{_count(n, 'issue')} match" + ("es" if n == 1 else ""), "success"
+        if self.jql_status.property("role") == "error":
+            return self.jql_status.text(), "error"
+        return "Counting…", "muted"
+
     def _look_up_query(self) -> None:
         """Count the query's matches, then read its first issue."""
         jql = self.jql.toPlainText().strip()
@@ -975,13 +980,7 @@ class MainWindow(QMainWindow):
         known = self._known()
 
         def counted(ok: bool, value) -> None:
-            if ok:
-                self.match_count = int(value)
-            else:
-                self.match_count = None
-                self.jql_status.setText(value)
-                theme.set_prop(self.jql_status, "role", "error")
-            self._refresh_export()
+            self._show_count(ok, value)
             if ok and value:
                 self.lookups.run("sample", first_issue, sampled)
             else:
@@ -1002,6 +1001,16 @@ class MainWindow(QMainWindow):
         self.jql_status.setText("Counting…")
         theme.set_prop(self.jql_status, "role", "muted")
         self.lookups.run("count", lambda: client.count(jql), counted)
+
+    def _show_count(self, ok: bool, value) -> None:
+        """The query's match count, or why it couldn't be counted."""
+        if ok:
+            self.match_count = int(value)
+        else:
+            self.match_count = None
+            self.jql_status.setText(value)
+            theme.set_prop(self.jql_status, "role", "error")
+        self._refresh_export()
 
     def _look_up_fields(self) -> None:
         client, site = self._quick_client(), self._site()
@@ -1247,7 +1256,7 @@ class MainWindow(QMainWindow):
         words.addWidget(self.file_name)
         words.addWidget(self.file_meta)
         file_row.addLayout(words, 1)
-        self.open_file_btn = button("Open file…", "secondary", "file")
+        self.open_file_btn = button(OPEN_FILE, "secondary", "file")
         self.open_file_btn.clicked.connect(self.choose_import_file)
         file_row.addWidget(self.open_file_btn)
         top.addWidget(file_box, 1)
@@ -1438,8 +1447,8 @@ class MainWindow(QMainWindow):
         self.import_back.clicked.connect(self._cancel_confirm)
         self.import_back.hide()
         row.addWidget(self.import_back)
-        self.import_btn = button("Open file…", "primary")
-        self.import_btn.setToolTip("Ctrl+Enter")
+        self.import_btn = button(OPEN_FILE, "primary")
+        self.import_btn.setToolTip(PRIMARY_SHORTCUT)
         self.import_btn.clicked.connect(self.run_import)
         row.addWidget(self.import_btn)
         return bar
@@ -1589,14 +1598,22 @@ class MainWindow(QMainWindow):
             hint += "Keys are from the file. Double-click a created issue for its history."
         self.issues_hint.setText(hint if n else "")
         self.import_back.setVisible(bool(self.confirming) and not busy)
+        summary, detail, action = self._import_footer_text(n, update, project)
+        self._footer(self.import_summary, summary)
+        self._footer(self.import_detail, detail)
+        self.import_btn.setText(action)
+        can = not busy and (not n or update or bool(project) or self.confirming == "create")
+        self.import_btn.setEnabled(can)
+
+    def _import_footer_text(self, n: int, update: bool, project: str) -> tuple[str, str, str]:
+        """The import footer's (summary, detail, button text)."""
         host = self._host()
         extra = self.extra_label.text().strip()
-
         if not n:
             summary, detail, action = (
                 "Open a file to import",
                 "A jirio .json or .csv export: edit it in Excel first if you like.",
-                "Open file…",
+                OPEN_FILE,
             )
         elif self.confirming == "create":
             summary = f"Create {_count(n, 'issue')} in {project} on {host}?"
@@ -1623,35 +1640,36 @@ class MainWindow(QMainWindow):
             )
             action = f"Create {_count(n, 'issue')}…"
         elif self.plans:
-            todo = [p for p in self.plans if p.has_changes]
-            moves = sum(1 for p in todo if p.transition)
-            skipped = sum(1 for p in self.plans if p.error)
-            unchanged = len(self.plans) - len(todo) - skipped
-            if todo:
-                summary = f"Update {_count(len(todo), 'issue')} on {host}"
-                summary += f", moving {moves} to a new status" if moves else ""
-                bits = []
-                if unchanged:
-                    bits.append(f"{unchanged} with nothing to change")
-                if skipped:
-                    bits.append(f"{skipped} skipped")
-                detail = (", ".join(bits) + ". " if bits else "") + (
-                    "You'll confirm before anything is sent."
-                )
-                action = f"Update {_count(len(todo), 'issue')}…"
-            else:
-                summary = "Nothing to update"
-                detail = "The file matches Jira for every column ticked."
-                action = "Preview changes"
+            summary, detail, action = self._previewed_footer(host)
         else:
             summary = f"Check {_count(n, 'issue')} for changes"
             detail = "jirio reads each issue and shows what would change. Nothing is sent yet."
             action = "Preview changes"
-        self._footer(self.import_summary, summary)
-        self._footer(self.import_detail, detail)
-        self.import_btn.setText(action)
-        can = not busy and (not n or update or bool(project) or self.confirming == "create")
-        self.import_btn.setEnabled(can)
+        return summary, detail, action
+
+    def _previewed_footer(self, host: str) -> tuple[str, str, str]:
+        """The import footer once an update has been previewed."""
+        todo = [p for p in self.plans if p.has_changes]
+        if not todo:
+            return (
+                "Nothing to update",
+                "The file matches Jira for every column ticked.",
+                "Preview changes",
+            )
+        moves = sum(1 for p in todo if p.transition)
+        skipped = sum(1 for p in self.plans if p.error)
+        unchanged = len(self.plans) - len(todo) - skipped
+        summary = f"Update {_count(len(todo), 'issue')} on {host}"
+        summary += f", moving {moves} to a new status" if moves else ""
+        bits = []
+        if unchanged:
+            bits.append(f"{unchanged} with nothing to change")
+        if skipped:
+            bits.append(f"{skipped} skipped")
+        detail = (", ".join(bits) + ". " if bits else "") + (
+            "You'll confirm before anything is sent."
+        )
+        return summary, detail, f"Update {_count(len(todo), 'issue')}…"
 
     def _footer(self, widget: QLabel, text: str, role: str | None = None) -> None:
         widget.setText(text)

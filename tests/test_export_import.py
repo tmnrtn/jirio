@@ -68,7 +68,8 @@ def test_csv_round_trip(tmp_path):
     assert first.labels == ["backend", "urgent"]
     assert first.components == ["API"]
     assert first.description == text_to_adf("Broken\nbadly")
-    assert rows[1].labels == [] and rows[1].description is None
+    assert rows[1].labels == []
+    assert rows[1].description is None
 
 
 def test_build_fields_respects_carry_and_extra_label(tmp_path):
