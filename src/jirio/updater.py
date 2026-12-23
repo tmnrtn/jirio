@@ -228,7 +228,7 @@ def _convert_date(field_id, value, current, allowed, users) -> Any:
         date.fromisoformat(new)
     except ValueError:
         raise Skip(f"'{new}' isn't a date (YYYY-MM-DD)") from None
-    return None if (current or "")[:10] == new else new
+    return None if (current or "").startswith(new) else new
 
 
 def _convert_datetime(field_id, value, current, allowed, users) -> Any:
